@@ -1,0 +1,117 @@
+import os
+import sqlite3
+import subprocess
+import sys
+from dataclasses import replace
+
+import pytest
+
+from buptpower import accounts, delivery, monitor
+from buptpower.config import Settings
+from buptpower.db import connect, init, now
+
+
+def test_install_restart_backup_and_revoke(tmp_path):
+    env = {
+        **os.environ,
+        "BP_MODE": "local",
+        "BP_ORIGIN": "http://127.0.0.1:8766",
+        "BP_DATA": str(tmp_path),
+        "PYTHONUTF8": "1",
+        "BP_SECRET": "",
+        "BP_SMTP_HOST": "",
+        "BP_SMTP_FROM": "",
+    }
+
+    def cli(*args):
+        return subprocess.run(
+            [sys.executable, "-m", "buptpower", *args],
+            env=env,
+            capture_output=True,
+            encoding="utf8",
+            check=True,
+            timeout=15,
+        ).stdout
+
+    record = cli(
+        "invite",
+        "--campus",
+        "西土城",
+        "--building",
+        "学五楼",
+        "--number",
+        "305",
+        "--name",
+        "测试成员",
+    )
+    assert "成员 #1" in record
+    assert "测试成员" in cli("members")
+    cli("tick")
+    backup = tmp_path / "copy.sqlite3"
+    cli("backup", str(backup))
+    db = sqlite3.connect(backup)
+    try:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert db.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 1
+    finally:
+        db.close()
+    assert record.strip().splitlines()[-1].encode() not in backup.read_bytes()
+    cli("revoke", "1", "--confirm")
+    assert "测试成员" not in cli("members")
+
+
+def test_same_untimed_value_does_not_renew_age(tmp_path):
+    c = Settings(tmp_path / "app.db", b"x" * 32, mode="local")
+    init(c)
+    t = now()
+    with connect(c, True) as db:
+        uid, _ = accounts.invite(db, c, "测试", "西土城", "学五楼", "101", t - 100000)
+        rid = accounts.user(db, uid)["room"]
+        assert monitor.save_reading(db, c, rid, 8, t - 46000, t - 46000, "browser", False) == "new"
+        assert monitor.save_reading(db, c, rid, 8, t, t, "browser", False) == "duplicate"
+        monitor.maintain(db, c, t)
+        assert monitor.latest(db, rid)["observed"] == t - 46000
+        assert db.execute("SELECT COUNT(*) FROM notices WHERE kind='stale'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("tls", ["ssl", "starttls"])
+def test_mail_message_envelope(tmp_path, monkeypatch, tls):
+    c = Settings(
+        tmp_path / "test.db",
+        b"s" * 32,
+        mode="local",
+        smtp_host="smtp.example.org",
+        smtp_user="test",
+        sender="notify@example.org",
+        smtp_tls=tls,
+    )
+    steps = []
+
+    class Fake:
+        def __init__(self, *args, **kwargs):
+            steps.append("ssl" if "context" in kwargs else "plain")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def starttls(self, context):
+            steps.append("starttls")
+
+        def login(self, *args):
+            steps.append("login")
+
+        def send_message(self, m):
+            steps.append("send")
+            assert m["To"] == "user@example.org"
+            assert "电量测试" in m.get_content()
+            assert "BUPTPower" in m["Subject"]
+
+    for key in ["SMTP_SSL", "SMTP"]:
+        monkeypatch.setattr(delivery.smtplib, key, Fake)
+    delivery.send(c, "user@example.org", "电量提醒", "电量测试")
+    assert steps[-3:] == [tls, "login", "send"]
+    with pytest.raises(ValueError):
+        delivery.send(replace(c, mode="demo"), "user@example.org", "演示", "演示")

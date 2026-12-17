@@ -1,0 +1,31 @@
+services:
+  power:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - power-data:/data
+    env_file:
+      - .env
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request as u,urllib.parse as p,os;
+          r=u.Request('http://127.0.0.1:8765/api/health',headers={'Host':p.urlsplit(os.getenv('BP_ORIGIN','http://127.0.0.1:8765')).netloc});
+          u.urlopen(r,timeout=3).close()
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  power-data:
