@@ -5,6 +5,7 @@ import hmac
 import logging
 import secrets
 from contextlib import asynccontextmanager, suppress
+from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -97,7 +98,13 @@ def create(c: Settings, worker=True):
             raise Problem(404, "此模式没有这项功能。")
 
     def remote(req):
-        return req.client.host if req.client else "unknown"
+        peer = req.client.host if req.client else "unknown"
+        if c.trusted_proxy and peer == c.trusted_proxy:
+            values = req.headers.getlist("x-real-ip")
+            if len(values) == 1 and "%" not in values[0]:
+                with suppress(ValueError):
+                    return str(ip_address(values[0]))
+        return peer
 
     def raw(req):
         return req.cookies.get(cookie, "")

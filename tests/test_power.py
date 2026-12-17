@@ -50,6 +50,29 @@ def link(http):
     return {"Authorization": "Bearer " + paired.json()["device"]}
 
 
+@pytest.mark.parametrize("trusted", [True, False])
+def test_only_trusted_proxy_can_separate_login_rate_limits(cfg, trusted):
+    c = replace(cfg, trusted_proxy="127.0.0.1" if trusted else "")
+    http = TestClient(
+        create(c, worker=False),
+        base_url=c.origin,
+        client=("127.0.0.1", 50000),
+        headers={"Origin": c.origin},
+    )
+
+    def attempt(ip):
+        return http.post(
+            "/api/auth/local", json={"code": "invalid-code"}, headers={"X-Real-IP": ip}
+        ).status_code
+
+    for _ in range(10):
+        assert attempt("192.0.2.1") == 401
+    assert attempt("192.0.2.1") == 429
+    assert attempt("192.0.2.2") == (401 if trusted else 429)
+    with pytest.raises(ValueError):
+        replace(cfg, trusted_proxy="*").validate()
+
+
 def test_same_dorm_with_official_prefix(cfg):
     def room(campus, number):
         return models.Binding(campus=campus, building="学五楼", number=number)

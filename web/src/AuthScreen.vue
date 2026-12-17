@@ -43,7 +43,7 @@ async function submit() {
       <form class="stack" @submit.prevent="submit">
         <div class="brand"><img src="/logo.svg" alt="" />BUPT<span>Power</span></div>
         <template v-if="mode === 'local'">
-          <h2>登录自部署版</h2>
+          <h2>使用访问码登录</h2>
           <label
             >个人访问码<input
               v-model="code"

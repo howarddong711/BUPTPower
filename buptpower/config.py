@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import secrets
 from dataclasses import dataclass
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -44,6 +45,7 @@ class Settings:
     sender: str = ""
     smtp_tls: str = "ssl"
     membership_days: int = 180
+    trusted_proxy: str = ""
     static: Path = ROOT / "web" / "dist"
 
     @property
@@ -55,6 +57,8 @@ class Settings:
         return self.mode != "demo" and bool(self.smtp_host and self.sender)
 
     def validate(self):
+        if self.trusted_proxy:
+            ip_address(self.trusted_proxy)
         if self.mode not in {"demo", "local", "campus"}:
             raise ValueError("BP_MODE 应为 demo / local / campus")
         _origin(self.origin, secure=self.mode == "campus")
@@ -100,6 +104,7 @@ def config() -> Settings:
         interval=int(get("BP_INTERVAL_MINUTES", "180")) * 60,
         stale_after=int(get("BP_STALE_MINUTES", "480")) * 60,
         membership_days=int(get("BP_MEMBERSHIP_DAYS", "180")),
+        trusted_proxy=get("BP_TRUSTED_PROXY", "").strip(),
         cas=get("BP_CAS_BASE", "").rstrip("/"),
         smtp_host=get("BP_SMTP_HOST", ""),
         smtp_port=int(get("BP_SMTP_PORT", "465")),
