@@ -67,8 +67,8 @@ def test_same_untimed_value_does_not_renew_age(tmp_path):
     with connect(c, True) as db:
         uid, _ = accounts.invite(db, c, "测试", "西土城", "学五楼", "101", t - 100000)
         rid = accounts.user(db, uid)["room"]
-        assert monitor.save_reading(db, c, rid, 8, t - 46000, t - 46000, "browser", False) == "new"
-        assert monitor.save_reading(db, c, rid, 8, t, t, "browser", False) == "duplicate"
+        assert monitor.save_reading(db, c, rid, 8, t - 46000, t - 46000, "server", False) == "new"
+        assert monitor.save_reading(db, c, rid, 8, t, t, "server", False) == "duplicate"
         monitor.maintain(db, c, t)
         assert monitor.latest(db, rid)["observed"] == t - 46000
         assert db.execute("SELECT COUNT(*) FROM notices WHERE kind='stale'").fetchone()[0] == 1

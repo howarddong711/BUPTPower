@@ -8,6 +8,10 @@ for (const width of [390, 1366]) {
     const button = (name) => page.getByRole('button', { name, exact: true })
     await expect(page.locator('.level')).toContainText('36.48')
     expect(await page.evaluate(() => document.body.scrollWidth)).toBe(width)
+    if (width === 1366 && process.env.BP_OVERVIEW) {
+      await page.evaluate(() => document.fonts.ready)
+      await page.screenshot({ path: process.env.BP_OVERVIEW, animations: 'disabled' })
+    }
     await button('近 30 天').click()
     await page.getByLabel('趋势指标').selectOption('balance')
     await button('演示模式').click()

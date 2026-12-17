@@ -96,11 +96,15 @@ def deliver_one(c, t, transport=send):
 
 
 def tick(c):
+    from . import meter
+
     t = now()
     with connect(c, True) as db:
         expire(db, c, t)
         if c.mode != "demo":
             maintain(db, c, t)
+    if c.meter_enabled:
+        meter.poll(c)
     for _ in range(30):
         if not deliver_one(c, now()):
             break

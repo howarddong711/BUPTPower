@@ -1,4 +1,4 @@
-from . import monitor
+from . import meter, monitor
 
 
 def dashboard(db, c, u, t):
@@ -12,7 +12,6 @@ def dashboard(db, c, u, t):
         "user": {k: u[k] for k in ("nickname", "threshold", "joined", "expires", "email")},
         "room": None,
         "request": None,
-        "device": None,
         "readings": [],
         "notices": [],
     }
@@ -35,21 +34,16 @@ def dashboard(db, c, u, t):
     room = dict(r)
     room["subscribers"] = len(monitor.members(db, rid, t))
     room["issue"] = monitor.ERRORS.get(r["state"])
-    if c.mode != "demo":
-        primary = monitor.active(db, rid, t)
-        room["online"] = bool(primary)
-        d = db.execute("SELECT id,state,created,seen FROM devices WHERE user=?", (uid,)).fetchone()
-        if d:
-            result["device"] = {
-                "state": d["state"],
-                "seen": d["seen"],
-                "created": d["created"],
-                "active": bool(primary and primary["id"] == d["id"]),
-            }
-        if not primary and r["state"] == "ok":
-            room["state"] = "offline"
-    else:
-        room["online"] = True
+    room["automatic"] = meter.active(db, c, rid, t)
+    room["can_authorize"] = c.meter_enabled
+    room["authorized"] = bool(
+        db.execute("SELECT 1 FROM meter_grants WHERE user=?", (uid,)).fetchone()
+    )
+    if not c.meter_enabled or (
+        not room["automatic"] and room["state"] not in ("limited", "reauth", "room_mismatch")
+    ):
+        room["issue"] = None
+        room["state"] = "demo" if c.mode == "demo" else "manual"
     result["room"] = room
     result["readings"] = [
         dict(row)

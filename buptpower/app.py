@@ -13,9 +13,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import accounts, auth, delivery, models, monitor
+from . import accounts, auth, delivery, meter, models, monitor
 from .config import Settings
-from .db import Problem, connect, digest, init, now, rate, token
+from .db import Problem, connect, digest, init, now, rate
 from .views import dashboard
 
 
@@ -61,16 +61,8 @@ def create(c: Settings, worker=True):
         if host != urlsplit(c.origin).netloc.lower():
             return JSONResponse({"detail": "站点地址与 BP_ORIGIN 不符。"}, status_code=400)
         if req.method not in {"GET", "HEAD"}:
-            agent = path.startswith("/api/agent/")
-            if not agent and origin != c.origin:
+            if origin != c.origin:
                 return JSONResponse({"detail": "请从本站操作。"}, status_code=403)
-            if (
-                agent
-                and origin
-                and origin != c.origin
-                and not origin.startswith("chrome-extension://")
-            ):
-                return JSONResponse({"detail": "不接受跨站请求。"}, status_code=403)
             if req.headers.get("content-type", "").split(";")[0] != "application/json":
                 return JSONResponse({"detail": "必须使用 JSON。"}, status_code=415)
             size = req.headers.get("content-length", "")
@@ -283,9 +275,11 @@ def create(c: Settings, worker=True):
 
     @app.post("/api/manual")
     async def entry(p: models.Entry, ctx=Depends(tx, scope="function")):
-        only("local", "demo")
+        only("local", "campus", "demo")
         db, u, t = ctx
         rid = accounts.require_room(u, t)
+        if meter.active(db, c, rid, t):
+            raise Problem(409, "宿舍已启用自动更新，不能同时手动写入。")
         if p.observed is not None and p.observed < u["joined"]:
             raise Problem(422, "只能录入绑定后的读数。若学校未显示更新时间，请留空。")
         return {
@@ -334,72 +328,7 @@ def create(c: Settings, worker=True):
             monitor.save_reading(db, c, rid, 8 if p.action == "low" else 38, t, t, "demo")
         return {"ok": True}
 
-    @app.post("/api/device/pairing")
-    async def pairing(ctx=Depends(tx, scope="function")):
-        only("campus", "local")
-        db, u, t = ctx
-        accounts.require_room(u, t)
-        value = token()
-        accounts.code(db, c, u["id"], "pair", value, t + 600)
-        return {"code": value, "origin": c.origin, "expires": t + 600}
-
-    @app.post("/api/device/revoke")
-    async def revoke(ctx=Depends(tx, scope="function")):
-        only("campus", "local")
-        db, u, _ = ctx
-        accounts.unpair(db, u["id"])
-        return {"ok": True}
-
-    @app.post("/api/device/resume")
-    async def resume(ctx=Depends(tx, scope="function")):
-        only("campus", "local")
-        db, u, t = ctx
-        rid = accounts.require_room(u, t)
-        r = db.execute("SELECT * FROM rooms WHERE id=?", (rid,)).fetchone()
-        if r["state"] == "limited" and r["next_due"] > t:
-            raise Problem(409, "当前仍在限流等待期，请稍后再试。")
-        dev = db.execute(
-            "UPDATE devices SET state='ready' WHERE user=? RETURNING id", (u["id"],)
-        ).fetchone()
-        if not dev:
-            raise Problem(409, "请先配对。")
-        db.execute(
-            "UPDATE rooms SET state='waiting',last_issue=NULL WHERE id=? AND state='limited'",
-            (rid,),
-        )
-        return {"ok": True}
-
-    @app.post("/api/agent/pair")
-    def pair(p: models.Pair, req: Request):
-        only("campus", "local")
-        rate(c, "pair:" + remote(req), 30, 600)
-        with connect(c, True) as db:
-            return monitor.pair(db, c, p.code, now())
-
-    def agent(req: Request):
-        only("campus", "local")
-        scheme, _, value = req.headers.get("authorization", "").partition(" ")
-        if scheme != "Bearer" or not 20 <= len(value) <= 100:
-            raise Problem(401, "缺少设备授权。")
-        t = now()
-        with connect(c, True) as db:
-            d = monitor.device(db, c, value, t)
-            yield db, d, t
-
-    @app.post("/api/agent/claim")
-    async def claim(ctx=Depends(agent, scope="function")):
-        return monitor.claim(ctx[0], c, ctx[1], ctx[2])
-
-    @app.post("/api/agent/report")
-    async def report(p: models.Report, ctx=Depends(agent, scope="function")):
-        db, d, t = ctx
-        return {"outcome": monitor.report(db, c, d, p.lease, p.status, p.remaining, p.observed, t)}
-
-    @app.post("/api/agent/disconnect")
-    async def disconnect(ctx=Depends(agent, scope="function")):
-        db, d, _ = ctx
-        accounts.unpair(db, d["user"])
-        return {"ok": True}
+    meter.routes(app, c, me, raw)
 
     if (c.static / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=c.static / "assets"), name="assets")
@@ -413,12 +342,5 @@ def create(c: Settings, worker=True):
     @app.get("/logo.svg")
     def logo():
         return FileResponse(c.static / "logo.svg")
-
-    @app.get("/collector.zip")
-    def collector():
-        path = c.static / "collector.zip"
-        if not path.is_file():
-            raise Problem(404, "采集器尚未构建。")
-        return FileResponse(path, filename="BUPTPower-collector.zip")
 
     return app

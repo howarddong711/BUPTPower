@@ -1,6 +1,6 @@
 [project]
 name = "buptpower"
-version = "0.1.1"
+version = "0.2.0"
 description = "BUPT dorm electricity readings, subscriptions and alerts"
 requires-python = ">=3.12, <3.15"
 dependencies = [
@@ -11,6 +11,7 @@ dependencies = [
   "email-validator>=2.2,<3",
   "python-dotenv>=1.1,<2",
   "tzdata>=2025.2; sys_platform == 'win32'",
+  "cryptography>=45",
 ]
 
 [dependency-groups]

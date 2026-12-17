@@ -50,21 +50,10 @@ def account(db, subject, name, t):
     return db.execute("SELECT id FROM users WHERE subject=?", (subject,)).fetchone()[0]
 
 
-def unpair(db, uid):
-    # Clear only a lease actually held by this device. Keep the room's next eligible time.
-    db.execute(
-        """UPDATE rooms SET lease_hash=NULL, lease_until=NULL,lease_device=NULL,
-          state=CASE WHEN state='collecting' THEN 'waiting' ELSE state END
-          WHERE lease_device IN (SELECT id FROM devices WHERE user=?)""",
-        (uid,),
-    )
-    db.execute("DELETE FROM devices WHERE user=?", (uid,))
-    db.execute("DELETE FROM codes WHERE user=? AND kind='pair'", (uid,))
-
-
 def leave(db, uid):
     u = user(db, uid)
-    unpair(db, uid)
+    db.execute("DELETE FROM meter_grants WHERE user=?", (uid,))
+    db.execute("DELETE FROM meter_flows WHERE user=?", (uid,))
     db.execute("DELETE FROM requests WHERE user=?", (uid,))
     db.execute("DELETE FROM notices WHERE user=?", (uid,))
     db.execute("DELETE FROM codes WHERE user=?", (uid,))
@@ -135,7 +124,7 @@ def expire(db, c, t):
         "SELECT id FROM users WHERE room IS NOT NULL AND expires<=?", (t,)
     ).fetchall():
         leave(db, r["id"])
-    for table in ("sessions", "codes", "flows"):
+    for table in ("sessions", "codes", "flows", "meter_flows"):
         db.execute(f"DELETE FROM {table} WHERE expires<=?", (t,))
     db.execute("DELETE FROM requests WHERE created<=?", (t - 7 * DAY,))
     db.execute("DELETE FROM limits WHERE start<?", (t - 2 * DAY,))

@@ -13,11 +13,8 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project --no-cache
 COPY buptpower/ ./buptpower/
 COPY --from=web /src/web/dist/ ./web/dist/
-COPY collector/ ./collector/
-COPY tools/pack_collector.py ./tools/pack_collector.py
 COPY LICENSE THIRD_PARTY_NOTICES.txt ./
-RUN python tools/pack_collector.py \
-    && groupadd --gid 11001 power && useradd -M -u 11001 -g 11001 power \
+RUN groupadd --gid 11001 power && useradd -M -u 11001 -g 11001 power \
     && chmod -R a+rX /app/buptpower /app/web/dist \
     && install -d -m 700 -o power -g power /data
 USER power

@@ -1,4 +1,4 @@
-"""Pack a self-deployable source archive including the built client and MV3 bundle."""
+"""Pack a self-deployable source archive including the built client."""
 
 import hashlib
 import json
@@ -27,11 +27,6 @@ patterns = (
     "docs/*.md",
     "docs/overview.png",
     "examples/synthetic.csv",
-    "collector/manifest.json",
-    "collector/*.mjs",
-    "collector/*.js",
-    "collector/*.css",
-    "collector/*.html",
     "web/index.html",
     "web/.prettier*",
     "web/vite.config.ts",
@@ -44,7 +39,6 @@ patterns = (
     "web/tests/*.mjs",
     "web/public/logo.svg",
     "web/dist/index.html",
-    "web/dist/collector.zip",
     "web/dist/logo.svg",
     "web/dist/assets/*.js",
     "web/dist/assets/*.css",

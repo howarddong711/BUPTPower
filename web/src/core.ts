@@ -2,7 +2,7 @@ export interface Reading {
   observed: number
   received: number
   remaining: number
-  source: 'demo' | 'browser' | 'manual'
+  source: 'demo' | 'browser' | 'manual' | 'server'
   timed: number
 }
 export type Mode = 'demo' | 'local' | 'campus'
@@ -32,13 +32,14 @@ export interface Snapshot {
         state: string
         issue: string | null
         subscribers: number
-        online: boolean
+        automatic: boolean
+        authorized: boolean
+        can_authorize: boolean
         last_success: number | null
         last_attempt: number | null
         next_due: number
       })
     | null
-  device: { active: boolean; state: string; seen: number; created: number } | null
   request: (RoomLabel & { receipt: string }) | null
   readings: Reading[]
   notices: {
@@ -51,24 +52,9 @@ export interface Snapshot {
     delivery: string | null
   }[]
 }
-export interface PairResult {
-  code: string
-  origin: string
-  expires: number
-}
 export type Page = 'overview' | 'records' | 'preferences'
 export type Modal =
-  | 'demo'
-  | 'account'
-  | 'notices'
-  | 'entry'
-  | 'source'
-  | 'email'
-  | 'about'
-  | 'leave'
-  | 'unpair'
-  | 'explain'
-  | null
+  'demo' | 'account' | 'notices' | 'entry' | 'source' | 'email' | 'about' | 'leave' | 'explain' | null
 export type Action = 'switch' | 'reset' | 'stale' | 'low' | 'recover'
 export async function api<T = unknown>(path: string, data?: unknown): Promise<T> {
   const r = await fetch(
@@ -87,7 +73,7 @@ export async function api<T = unknown>(path: string, data?: unknown): Promise<T>
   return result
 }
 
-export const srcLabels = { browser: '浏览器采集', demo: '演示数据', manual: '手动录入' }
+export const srcLabels = { server: '自动更新', browser: '历史导入', demo: '演示数据', manual: '手动录入' }
 export const pad = (n: number) => String(n).padStart(2, '0')
 export const toChina = (t: number) => new Date((t + 28800) * 1000)
 export const dayStart = (t: number) => Math.floor((t + 28800) / 86400) * 86400 - 28800
@@ -172,4 +158,39 @@ export function exportReadings(readings: Reading[]) {
   a.download = 'BUPTPower-' + fmt(readings.at(-1)?.observed, 'date') + '.csv'
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export const schoolPage = 'https://app.bupt.edu.cn/buptdf/wap/default/chong'
+
+// Process pasted text locally. Only the confirmed kWh and timestamp go to the server.
+export function parseBill(text: string, room: RoomLabel) {
+  const body = text.normalize('NFKC').trim()
+  const balances = [...body.matchAll(/剩余电量\s*:\s*(\d{1,6}(?:\.\d{1,3})?)\s*度/g)]
+  if (balances.length !== 1 || +balances[0][1] > 100000)
+    throw Error('请复制一条含“剩余电量”和度数的查询结果。')
+  const fields = [...body.matchAll(/(校区|公寓|楼层|宿舍)\s*:?\s*([^\s]+)/g)]
+  const prefixed = room.campus === '西土城' && room.building === '学五楼'
+  for (const [, label, value] of fields) {
+    const expected =
+      label === '校区'
+        ? room.campus
+        : label === '公寓'
+          ? room.building
+          : label === '宿舍'
+            ? room.number
+            : null
+    if (expected && value !== expected && !(prefixed && label === '宿舍' && value === '5-' + expected))
+      throw Error('查询结果与绑定宿舍不一致，请重新核对。')
+    if (label === '楼层' && prefixed && value !== Number(room.number.slice(0, -2)) + '楼')
+      throw Error('查询结果的楼层不符，请重新核对。')
+  }
+  const times = [...body.matchAll(/更新时间\s*:\s*(\d{4}-\d\d-\d\d)\s+(\d\d:\d\d(?::\d\d)?)(?![:\d])/g)]
+  if (body.includes('更新时间') && times.length !== 1) throw Error('未能确认更新时间，请核对后再粘贴。')
+  const stamp = times.length ? times[0][1] + 'T' + times[0][2] : ''
+  if (stamp) {
+    const date = new Date(stamp + 'Z')
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, stamp.length) !== stamp)
+      throw Error('更新时间无效。')
+  }
+  return { amount: Number(balances[0][1]), stamp }
 }

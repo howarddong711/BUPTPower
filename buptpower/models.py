@@ -55,15 +55,5 @@ class Entry(Payload):
     observed: int | None = None
 
 
-class Report(Entry):
-    remaining: Level | None = None
-    status: Literal["ok", "reauth", "limited", "unavailable", "room_mismatch"]
-    lease: Secret
-
-
-class Pair(Payload):
-    code: Secret
-
-
 class DemoAction(Payload):
     action: Literal["low", "recover", "stale", "reset", "switch"]

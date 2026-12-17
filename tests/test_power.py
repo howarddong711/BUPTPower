@@ -42,14 +42,6 @@ def get(http):
     return http.get("/api/session").json()
 
 
-def link(http):
-    code = http.post("/api/device/pairing", json={}).json()["code"]
-    paired = http.post("/api/agent/pair", json={"code": code})
-    assert paired.json()["room"]["number"] == "101"
-    assert http.post("/api/agent/pair", json={"code": code}).status_code == 403
-    return {"Authorization": "Bearer " + paired.json()["device"]}
-
-
 @pytest.mark.parametrize("trusted", [True, False])
 def test_only_trusted_proxy_can_separate_login_rate_limits(cfg, trusted):
     c = replace(cfg, trusted_proxy="127.0.0.1" if trusted else "")
@@ -121,24 +113,18 @@ def test_one_read_four_subscribers_no_cross_room(cfg):
             "/api/preferences",
             json={"threshold": 10 if i < 2 else 5, "subscribed": True, "email_on": False},
         ).is_success
-    authz = link(users[0])
-    another = link(users[1])
 
-    def poll(i):
+    def save(_):
         return (
-            users[i % 2].post("/api/agent/claim", headers=[authz, another][i % 2], json={}).json()
+            users[0]
+            .post("/api/manual", json={"remaining": 8, "observed": timestamp})
+            .json()["outcome"]
         )
 
+    timestamp = now()
     with ThreadPoolExecutor(max_workers=6) as pool:
-        replies = list(pool.map(poll, range(12)))
-    leases = [r["lease"] for r in replies if r["status"] == "collect"]
-    assert len(leases) == 1
-    payload = {"status": "ok", "lease": leases[0], "remaining": 8, "observed": now()}
-    assert users[1].post("/api/agent/report", headers=another, json=payload).status_code == 409
-    assert users[0].post("/api/agent/report", headers=authz, json=payload).json() == {
-        "outcome": "new"
-    }
-    assert users[0].post("/api/agent/report", headers=authz, json=payload).status_code == 409
+        replies = list(pool.map(save, range(12)))
+    assert replies.count("new") == 1 and replies.count("duplicate") == 11
     assert [len(get(h)["notices"]) for h in users] == [1, 1, 0, 0]
     assert all(len(get(h)["readings"]) == 1 for h in users)
     assert get(outside)["readings"] == [] and get(outside)["notices"] == []
@@ -146,9 +132,7 @@ def test_one_read_four_subscribers_no_cross_room(cfg):
     assert get(users[0])["room"]["subscribers"] == 4
     assert users[0].post("/api/leave", json={}).is_success
     assert get(users[0])["user"] is None
-    assert users[0].post("/api/agent/claim", json={}, headers=authz).status_code == 401
     assert get(users[1])["room"]["subscribers"] == 3
-    assert poll(1)["status"] == "waiting"
 
 
 def test_restart_and_source_age(cfg):
@@ -185,45 +169,12 @@ def test_restart_and_source_age(cfg):
     assert get(second)["user"] is None
 
 
-@pytest.mark.parametrize("reason", ["reauth", "limited", "timeout", "room_mismatch", "unavailable"])
-def test_failed_lease_and_takeover(cfg, reason):
-    a, b = [logged(cfg, key) for _, key in members(cfg, 2)]
-    first = link(a)
-    link(b)
-    task = a.post("/api/agent/claim", json={}, headers=first).json()
-    if reason == "timeout":
-        with connect(cfg, True) as db:
-            monitor.maintain(db, cfg, now() + 240)
-    else:
-        assert a.post(
-            "/api/agent/report", json={"lease": task["lease"], "status": reason}, headers=first
-        ).is_success
-    assert get(b)["room"]["state"] == reason
-    with connect(cfg, True) as db:
-        devices = db.execute(
-            "SELECT d.*,u.room FROM devices d JOIN users u ON u.id=d.user ORDER BY d.id"
-        ).fetchall()
-        assert monitor.claim(db, cfg, devices[1], now())["status"] != "collect"
-        later = now() + 90000
-        db.execute("UPDATE devices SET seen=?", (later,))
-        if reason == "limited":
-            assert monitor.claim(db, cfg, devices[0], later)["status"] == "limited"
-            assert monitor.claim(db, cfg, devices[1], later)["status"] != "collect"
-        elif reason in ("room_mismatch", "reauth"):
-            assert monitor.claim(db, cfg, devices[1], later)["status"] == "collect"
-        else:
-            assert monitor.claim(db, cfg, devices[0], later)["status"] == "collect"
-
-
-def test_no_subscribers_no_sampling(cfg):
+def test_removed_client_endpoints(cfg):
     h = logged(cfg, members(cfg)[0][1])
-    authz = link(h)
-    assert h.post(
-        "/api/preferences", json={"subscribed": False, "threshold": 9, "email_on": False}
-    ).is_success
-    assert h.post("/api/agent/claim", json={}, headers=authz).json() == {"status": "paused"}
-    assert h.post("/api/device/revoke", json={}).is_success
-    assert h.post("/api/agent/claim", json={}, headers=authz).status_code == 401
+    assert h.get("/collector.zip").status_code == 404
+    for path in ("device/pairing", "agent/pair", "agent/claim", "agent/report", "meter/start"):
+        assert h.post("/api/" + path, json={}).status_code == 404
+    assert not get(h)["room"]["automatic"]
 
 
 def test_mail_verification_queue_retry_cancel(cfg, monkeypatch):
@@ -276,7 +227,7 @@ def test_local_isolation_and_inputs(cfg):
     assert h.post("/api/auth/local", json={"code": code}).is_success
     assert h.get("/api/session").headers["Cache-Control"] == "no-store"
     assert h.post("/api/manual", json={"remaining": 1, "room": 123}).status_code == 422
-    assert h.post("/api/device/pairing", json={}).is_success
+
     for _ in range(8):
         h.post("/api/auth/local", json={"code": "invalid-code"})
     assert h.post("/api/auth/local", json={"code": code}).is_success
@@ -286,13 +237,13 @@ def test_local_isolation_and_inputs(cfg):
 def test_membership_expiry_removes_stale_data(cfg):
     uid, key = members(cfg)[0]
     h = logged(cfg, key)
-    device = link(h)
+
     assert h.post("/api/manual", json={"remaining": 7}).is_success
     with connect(cfg, True) as db:
         accounts.expire(db, cfg, now() + cfg.membership_days * 86400)
-        for table in ("devices", "rooms", "readings", "sessions", "notices"):
+        for table in ("meter_grants", "rooms", "readings", "sessions", "notices"):
             assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
-    assert h.post("/api/agent/claim", headers=device, json={}).status_code == 401
+
     assert h.post("/api/auth/local", json={"code": key}).status_code == 401
 
 
@@ -320,7 +271,7 @@ def test_cas_single_use_flow_and_review(cfg, monkeypatch):
     assert h.get(callback, follow_redirects=False).headers["location"] == "/?login=failed"
     assert calls == ["ST-test-only"]
     assert get(h)["room"] is None
-    assert h.post("/api/device/pairing", json={}).status_code == 403
+    assert h.post("/api/manual", json={"remaining": 3}).status_code == 403
     receipt = h.post(
         "/api/binding", json={"campus": "西土城", "building": "学一楼", "number": "101"}
     ).json()["receipt"]
@@ -330,7 +281,7 @@ def test_cas_single_use_flow_and_review(cfg, monkeypatch):
         with pytest.raises(Problem):
             accounts.approve(db, c, receipt, now())
     assert get(h)["room"]["number"] == "101"
-    assert h.post("/api/manual", json={"remaining": 3}).status_code == 404
+    assert h.post("/api/manual", json={"remaining": 3}).is_success
 
 
 def test_cas_xml_without_network(cfg, monkeypatch):

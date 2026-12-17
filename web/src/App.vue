@@ -34,6 +34,8 @@ import {
 } from '@lucide/vue'
 import {
   api,
+  parseBill,
+  schoolPage,
   fmt,
   age,
   daily,
@@ -84,17 +86,17 @@ const titles = {
   demo: '演示控制台',
   account: '我的账户',
   notices: '站内消息',
-  entry: '录入电量',
-  source: '宿舍采集',
+  entry: '查电与记录',
+  source: '电量更新方式',
   email: '验证收件邮箱',
   about: '关于 BUPTPower',
   leave: '解除绑定并删除账号',
-  unpair: '撤销我的采集授权',
   explain: '统计口径',
 }
 const current = ref(Math.floor(Date.now() / 1000)),
   amount = ref<number | string>(''),
   stamp = ref(''),
+  imported = ref(false),
   email = ref(''),
   pin = ref(''),
   sent = ref(false)
@@ -128,6 +130,7 @@ watch(page, (id) => (document.title = (tabs.find((t) => t.id === id)?.label || '
 function open(v: Modal) {
   amount.value = ''
   stamp.value = ''
+  imported.value = false
   email.value = ''
   pin.value = ''
   sent.value = false
@@ -189,8 +192,20 @@ async function saved(msg: string) {
 function demoAction(action: Action) {
   run(() => api('demo', { action }), action === 'switch' ? '已切换到另一位室友' : '演示数据已更新')
 }
+function pasteBill(e: ClipboardEvent) {
+  amount.value = stamp.value = error.value = ''
+  imported.value = false
+  try {
+    const parsed = parseBill(e.clipboardData?.getData('text/plain') || '', data.value!.room!)
+    amount.value = parsed.amount
+    stamp.value = parsed.stamp
+    imported.value = true
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
 function submitEntry() {
-  const observed = stamp.value ? Math.floor(Date.parse(stamp.value + ':00+08:00') / 1000) : null
+  const observed = stamp.value ? Math.floor(Date.parse(stamp.value + '+08:00') / 1000) : null
   run(async () => {
     const result = await api<{ outcome: string }>('manual', { remaining: Number(amount.value), observed })
     flash(
@@ -213,7 +228,9 @@ function logout() {
   })
 }
 onMounted(() => {
-  if (loginFailed.value) history.replaceState(null, '', '/')
+  const meter = new URLSearchParams(location.search).get('meter')
+  if (meter) flash(meter === 'ready' ? '已授权自动查电' : '授权未完成，请重新操作')
+  if (loginFailed.value || meter) history.replaceState(null, '', '/')
   load(true)
   timer = window.setInterval(() => {
     if (data.value) current.value = data.value.server_time + Math.floor((Date.now() - loadedAt) / 1000)
@@ -259,9 +276,7 @@ onUnmounted(() => {
           <button v-if="preview" class="demo-pill" @click="open('demo')">
             <FlaskConical :size="14" />演示模式<ChevronDown :size="13" />
           </button>
-          <button v-else class="mode-name" @click="open('about')">
-            {{ mode === 'local' ? '自部署版' : '校园版' }}
-          </button>
+          <button v-else class="mode-name" @click="open('about')">关于本站</button>
           <button class="icon bell" aria-label="站内消息" @click="open('notices')">
             <Bell :size="21" /><i v-if="unread" class="badge" />
           </button>
@@ -296,23 +311,14 @@ onUnmounted(() => {
           >
             <RefreshCw :size="15" :class="{ spin: busy }" /><span>刷新</span>
           </button>
-          <button v-if="mode === 'local'" class="primary small" @click="open('entry')">
-            <Plus :size="16" />录入电量
+          <button v-if="!preview && !data.room.automatic" class="primary small" @click="open('entry')">
+            <Plus :size="16" />记录电量
           </button>
         </div>
       </section>
-      <div
-        v-if="stale || data.room.issue || (!preview && !data.room.online && data.device)"
-        class="banner"
-        role="status"
-      >
-        <TriangleAlert :size="18" /><span>{{
-          data.room.issue ||
-          (stale
-            ? '数据已过期，以下为上次读数。请到学校查电页核对。'
-            : '采集设备离线，检查浏览器是否在运行。')
-        }}</span
-        ><button @click="open('source')">检查采集 <ChevronRight :size="14" /></button>
+      <div v-if="stale || data.room.issue" class="banner" role="status">
+        <TriangleAlert :size="18" /><span>{{ data.room.issue || '读数已过期，请到学校查电页核对。' }}</span>
+        <button @click="open('source')">更新方式 <ChevronRight :size="14" /></button>
       </div>
       <div v-if="page === 'overview'" class="overview">
         <div class="hero">
@@ -330,15 +336,28 @@ onUnmounted(() => {
                 预计可用 <b>{{ stats.left.toFixed(1) }}</b> 天 <HelpCircle :size="14" />
               </button>
               <span v-else-if="latest && !stale">暂无可用天数估算</span>
-              <button v-else-if="!latest" class="connect" @click="open('source')">
-                连接采集器 <ArrowRight :size="15" />
+              <button
+                v-else-if="!latest"
+                class="connect"
+                @click="open(data.room.automatic || data.room.can_authorize ? 'source' : 'entry')"
+              >
+                {{
+                  data.room.automatic
+                    ? '查看更新进度'
+                    : data.room.can_authorize
+                      ? '授权自动查电'
+                      : '查询并记录电量'
+                }}
+                <ArrowRight :size="15" />
               </button>
             </div>
             <span v-if="latest" class="meter-time"
               ><Clock3 :size="14" />{{ latest.timed ? '更新' : '记录' }}时间 {{ fmt(latest.observed, 'full')
               }}<span v-if="!latest.timed">更新时间未知</span></span
             >
-            <span v-else class="meter-time">连接后开始记录宿舍电量</span>
+            <span v-else class="meter-time">{{
+              data.room.automatic ? '等待服务器首次查电' : '还没有本宿舍的电量记录'
+            }}</span>
           </div>
         </div>
         <Stats :days="days" :average="stats.average" @explain="open('explain')" />
@@ -395,7 +414,7 @@ onUnmounted(() => {
           <SlidersHorizontal :size="18" />提醒设置<ChevronRight :size="16" />
         </button>
         <button class="option" @click="open('source')">
-          <MonitorCog :size="18" />管理采集器<ChevronRight :size="16" />
+          <MonitorCog :size="18" />电量更新方式<ChevronRight :size="16" />
         </button>
         <button v-if="preview" class="option" @click="open('demo')">
           <FlaskConical :size="18" />演示控制台<ChevronRight :size="16" />
@@ -435,7 +454,24 @@ onUnmounted(() => {
         </div>
       </template>
       <form v-else-if="modal === 'entry'" class="stack" @submit.prevent="submitEntry">
-        <p class="muted">请填写学校查电页上本人宿舍的剩余度数。保存后，同一宿舍的有效订阅者可收到提醒。</p>
+        <div class="info-box">
+          <b>{{ data.room.campus }} · {{ data.room.building }} {{ data.room.number }}</b>
+          <p>请在学校页面查询本人宿舍，回来粘贴查询结果或填写度数。同寝成员共用一条记录。</p>
+        </div>
+        <a class="secondary" :href="schoolPage" target="_blank" rel="noreferrer"
+          >打开学校查电页 <ArrowRight :size="16"
+        /></a>
+        <label
+          >粘贴查电结果（可选）
+          <input
+            type="text"
+            autocomplete="off"
+            :placeholder="imported ? '已识别，请核对下方度数和时间' : '在此粘贴含剩余电量的文字'"
+            @paste.prevent="pasteBill"
+            @beforeinput.prevent
+          />
+        </label>
+        <small class="muted">文字只在本页解析，确认后仅提交度数和时间。</small>
         <label
           >剩余电量（度）<input
             v-model="amount"
@@ -450,10 +486,11 @@ onUnmounted(() => {
         <label
           >更新时间（北京时间，可留空）<input
             type="datetime-local"
-            :max="fmt(current, 'input')"
+            step="1"
+            :max="fmt(current, 'input') + ':59'"
             v-model="stamp"
         /></label>
-        <p class="muted">学校未显示更新时间时请留空，将标注为手动记录。</p>
+        <p class="muted">请核对剩余电量和更新时间。学校未显示时间时可留空。</p>
         <button class="primary" type="submit" :disabled="busy">保存读数</button>
       </form>
       <form
@@ -496,20 +533,16 @@ onUnmounted(() => {
         </button>
         <button v-if="sent" class="text-button" type="button" @click="changeEmail">更换地址或重新发送</button>
       </form>
-      <template v-else-if="modal === 'leave' || modal === 'unpair'">
+      <template v-else-if="modal === 'leave'">
         <p>
-          {{
-            modal === 'leave'
-              ? '这会删除你在本站的账号、消息和绑定，撤销设备与所有会话。其他室友可继续订阅，最后一人离开时清空宿舍历史。此操作无法撤销。'
-              : '此设备将无法继续上传。如果没有其他已授权的室友接替，宿舍电量会停止自动更新。'
-          }}
+          这会删除你在本站的账号、消息、查电授权与所有会话。其他室友可继续订阅，最后一人离开时清空宿舍历史。此操作无法撤销。
         </p>
         <button
           class="primary destructive"
           :disabled="busy"
-          @click="run(() => api(modal === 'leave' ? 'leave' : 'device/revoke', {}), '操作已完成')"
+          @click="run(() => api('leave', {}), '操作已完成')"
         >
-          确认{{ modal === 'leave' ? '删除账号' : '撤销授权' }}
+          确认删除账号
         </button>
         <button class="secondary" @click="open(null)">取消</button>
       </template>
@@ -534,7 +567,7 @@ onUnmounted(() => {
           {{
             preview
               ? '当前只展示模拟数据，点击演示模式可以切换室友和测试预警。'
-              : '网站仅存储运行所需的成员标识、订阅设置和已授权电量信息。采集器不会上传学校密码或 Cookie。'
+              : '网站仅存储运行所需的成员标识、订阅设置和已授权电量信息。本站不收集学校密码或登录 Cookie。'
           }}
         </p>
         <p>读数和消息保留近 90 天。点击刷新只同步本站记录，不会向电表下发任务。所有时间均为北京时间。</p>

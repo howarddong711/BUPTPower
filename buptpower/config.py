@@ -45,6 +45,10 @@ class Settings:
     sender: str = ""
     smtp_tls: str = "ssl"
     membership_days: int = 180
+    meter_authorize: str = ""
+    meter_token: str = ""
+    meter_url: str = ""
+    meter_client: str = ""
     trusted_proxy: str = ""
     static: Path = ROOT / "web" / "dist"
 
@@ -56,7 +60,18 @@ class Settings:
     def mail(self) -> bool:
         return self.mode != "demo" and bool(self.smtp_host and self.sender)
 
+    @property
+    def meter_enabled(self):
+        return self.mode != "demo" and bool(self.meter_url)
+
     def validate(self):
+        endpoints = (self.meter_authorize, self.meter_token, self.meter_url)
+        if any(endpoints) or self.meter_client:
+            if not all(endpoints) or not self.meter_client or not self.secure:
+                raise ValueError("自动查电需要完整的授权配置和 HTTPS 站点")
+            for endpoint in endpoints:
+                _origin(endpoint, allow_path=True)
+
         if self.trusted_proxy:
             ip_address(self.trusted_proxy)
         if self.mode not in {"demo", "local", "campus"}:
@@ -104,6 +119,10 @@ def config() -> Settings:
         interval=int(get("BP_INTERVAL_MINUTES", "180")) * 60,
         stale_after=int(get("BP_STALE_MINUTES", "480")) * 60,
         membership_days=int(get("BP_MEMBERSHIP_DAYS", "180")),
+        meter_authorize=get("BP_METER_AUTHORIZE", ""),
+        meter_token=get("BP_METER_TOKEN_URL", ""),
+        meter_url=get("BP_METER_URL", ""),
+        meter_client=get("BP_METER_CLIENT_ID", ""),
         trusted_proxy=get("BP_TRUSTED_PROXY", "").strip(),
         cas=get("BP_CAS_BASE", "").rstrip("/"),
         smtp_host=get("BP_SMTP_HOST", ""),

@@ -102,16 +102,15 @@ async function save() {
           <Users :size="18" />同寝订阅<span>{{ data.room?.subscribers }} 人</span><ChevronRight :size="15" />
         </button>
         <button class="detail-row" type="button" @click="$emit('open', 'source')">
-          <MonitorCog :size="18" />采集状态<span
-            :class="{ green: data.room?.online && data.room?.state === 'ok' }"
+          <MonitorCog :size="18" />更新方式<span :class="{ green: data.room?.automatic }"
             ><i class="dot" />{{
               data.mode === 'demo'
                 ? '演示数据'
                 : data.room?.state === 'limited'
-                  ? '已限流'
-                  : data.room?.online
-                    ? '设备在线'
-                    : '暂无在线设备'
+                  ? '查询受限'
+                  : data.room?.automatic
+                    ? '自动更新'
+                    : '网页记录'
             }}</span
           ><ChevronRight :size="15" />
         </button>
@@ -213,7 +212,7 @@ async function save() {
       <p v-if="error" class="error" role="alert">{{ error }}</p>
     </form>
     <div v-if="!compact" class="panel stack setting-info">
-      <h2>宿舍与采集</h2>
+      <h2>宿舍与电量</h2>
       <div class="channel">
         <Users :size="20" />
         <div>
@@ -224,19 +223,21 @@ async function save() {
       <div class="channel">
         <MonitorCog :size="20" />
         <div>
-          <b>{{ data.mode === 'demo' ? '模拟采集' : data.device ? '我的采集器已配对' : '设备管理' }}</b>
+          <b>{{
+            data.mode === 'demo' ? '演示数据' : data.room?.automatic ? '服务器自动更新' : '网页记录'
+          }}</b>
           <p>
             {{
               data.mode === 'demo'
-                ? '体验同寝订阅和电量变化，不连接学校。'
-                : '每个周期同一宿舍只分配一次任务。'
+                ? '体验同寝订阅和电量变化。'
+                : data.room?.automatic
+                  ? '每个周期只查一次，同寝共享读数。'
+                  : '在学校页面查询后，粘贴结果或填写剩余度数。'
             }}
           </p>
         </div>
       </div>
-      <button type="button" class="secondary" @click="$emit('open', 'source')">
-        {{ data.mode === 'demo' ? '了解采集方式' : '管理采集器' }}
-      </button>
+      <button type="button" class="secondary" @click="$emit('open', 'source')">查看更新方式</button>
       <button
         type="button"
         v-if="data.mode !== 'demo'"

@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import secrets
-
 from .accounts import require_room, user
-from .db import Problem, digest, token
+from .db import Problem
 
 ERRORS = {
-    "reauth": "学校登录已过期，请重新登录后恢复采集。",
-    "limited": "学校页面提示访问受限，已暂停采集，请按页面提示等待。",
-    "unavailable": "采集器未能读取电量，请检查查电页面。",
-    "room_mismatch": "页面房间与绑定宿舍不符，已停止此设备。",
-    "timeout": "采集任务未按时返回。",
+    "reauth": "自动查电授权已失效，请重新授权。",
+    "limited": "查询受限，已暂停自动更新。请遵循数据源的限制。",
+    "unavailable": "暂时无法从数据源获取读数，稍后会自动重试。",
+    "room_mismatch": "数据源的房间与绑定宿舍不符，授权已停用。",
+    "timeout": "查询任务未按时返回。",
 }
 
 
@@ -89,7 +87,7 @@ def save_reading(db, c, rid, value, at, t, source, timed=True):
         raise Problem(422, "请检查电量和更新时间，不能使用未来的时间。")
     prev = latest(db, rid)
     outcome = "new"
-    if prev and source == "browser" and not timed and prev["remaining"] == value:
+    if prev and source == "server" and not timed and prev["remaining"] == value:
         # A repeated value with no meter timestamp cannot confirm a newer sample.
         outcome = "duplicate"
     elif prev and prev["observed"] >= at:
@@ -116,135 +114,12 @@ def save_reading(db, c, rid, value, at, t, source, timed=True):
     return outcome
 
 
-def pair(db, c, value, t):
-    row = db.execute(
-        "SELECT * FROM codes WHERE kind='pair' AND hash=? AND expires>?",
-        (digest(c, "pair", value), t),
-    ).fetchone()
-    if not row:
-        raise Problem(403, "配对码无效或已过期，请重新生成。")
-    u = user(db, row["user"])
-    rid = require_room(u, t)
-    from .accounts import unpair
-
-    unpair(db, u["id"])
-    raw = token()
-    db.execute(
-        "INSERT INTO devices(user,hash,created,seen) VALUES(?,?,?,?)",
-        (u["id"], digest(c, "device", raw), t, t),
-    )
-    r = db.execute("SELECT campus,building,number FROM rooms WHERE id=?", (rid,)).fetchone()
-    return {"device": raw, "room": dict(r)}
-
-
-def device(db, c, raw, t):
-    d = db.execute(
-        """SELECT d.*,u.room,u.expires FROM devices d JOIN users u ON u.id=d.user
-        WHERE d.hash=? AND u.room IS NOT NULL AND u.expires>?""",
-        (digest(c, "device", raw), t),
-    ).fetchone()
-    if not d:
-        raise Problem(401, "采集授权无效，请重新配对。")
-    db.execute("UPDATE devices SET seen=? WHERE id=?", (t, d["id"]))
-    return d
-
-
-def active(db, rid, t):
-    return db.execute(
-        """SELECT d.* FROM devices d JOIN users u ON u.id=d.user
-        WHERE u.room=? AND u.expires>? AND d.state='ready' AND d.seen>=?
-        ORDER BY d.created,d.id LIMIT 1""",
-        (rid, t, t - 900),
-    ).fetchone()
-
-
-def release(db, rid):
-    db.execute(
-        "UPDATE rooms SET lease_hash=NULL,lease_device=NULL,lease_until=NULL WHERE id=?", (rid,)
-    )
-
-
-def claim(db, c, d, t):
-    rid = d["room"]
-    r = db.execute("SELECT * FROM rooms WHERE id=?", (rid,)).fetchone()
-    if d["state"] != "ready":
-        return {"status": d["state"]}
-    if not members(db, rid, t):
-        return {"status": "paused"}
-    primary = active(db, rid, t)
-    if not primary or primary["id"] != d["id"]:
-        return {"status": "standby"}
-    if r["lease_hash"] or t < r["next_due"] or r["state"] == "limited":
-        return {
-            "status": "limited" if r["state"] == "limited" else "waiting",
-            "next": r["next_due"],
-        }
-    lease = token()
-    db.execute(
-        """UPDATE rooms SET next_due=?,lease_device=?,lease_hash=?,lease_until=?,
-           state='collecting',last_attempt=? WHERE id=?""",
-        (t + c.interval, d["id"], digest(c, "lease", lease), t + 180, t, rid),
-    )
-    return {"status": "collect", "lease": lease, "expires": t + 180, "next": t + c.interval}
-
-
-def fail(db, c, r, kind, t):
-    rid = r["id"]
-    count = r["failures"] + 1
-    delay = min(86400, c.interval * (2 ** min(count - 1, 3)))
-    if kind == "limited":
-        delay = max(delay, 86400)
-    if kind in ("reauth", "room_mismatch"):
-        d = db.execute("SELECT * FROM devices WHERE id=?", (r["lease_device"],)).fetchone()
-        if d:
-            db.execute("UPDATE devices SET state=? WHERE id=?", (kind, d["id"]))
-            notice(db, user(db, d["user"]), "auth", "需要检查采集授权", ERRORS[kind], t)
-    db.execute(
-        """UPDATE rooms SET failures=?,state=?,last_issue=?,next_due=MAX(next_due,?)
-               WHERE id=?""",
-        (count, kind, kind, t + delay, rid),
-    )
-    release(db, rid)
-
-
-def report(db, c, d, lease, status, value, observed, t):
-    r = db.execute("SELECT * FROM rooms WHERE id=?", (d["room"],)).fetchone()
-    if (
-        r["lease_device"] != d["id"]
-        or not r["lease_hash"]
-        or r["lease_until"] <= t
-        or not secrets.compare_digest(r["lease_hash"], digest(c, "lease", lease))
-    ):
-        raise Problem(409, "该采集任务已结束。")
-    if status == "limited":
-        fail(db, c, r, status, t)
-        return status
-    if not members(db, d["room"], t):
-        release(db, d["room"])
-        db.execute("UPDATE rooms SET state='waiting' WHERE id=?", (d["room"],))
-        return "paused"
-    if status != "ok":
-        fail(db, c, r, status, t)
-        return status
-    if value is None:
-        raise Problem(422, "缺少电量。")
-    outcome = save_reading(
-        db,
-        c,
-        d["room"],
-        value,
-        observed if observed is not None else t,
-        t,
-        "browser",
-        observed is not None,
-    )
-    release(db, d["room"])
-    return outcome
-
-
 def maintain(db, c, t):
-    for r in db.execute("SELECT * FROM rooms WHERE lease_until<=?", (t,)).fetchall():
-        fail(db, c, r, "timeout", t)
+    db.execute(
+        """UPDATE rooms SET lease_hash=NULL,lease_until=NULL,state='timeout',last_issue='timeout'
+        WHERE lease_until<=? AND state='collecting'""",
+        (t,),
+    )
     # Only once for a stale period. A newer reading makes the previous notice ineligible.
     for r in db.execute(
         """SELECT r.id,MAX(v.observed) AS last FROM rooms r
@@ -262,6 +137,6 @@ def maintain(db, c, t):
                     u,
                     "stale",
                     "电量数据已过期",
-                    "近期没有收到新读数，请打开学校查电页面核对，并检查采集设备。",
+                    "近期没有收到新读数，请打开学校查电页面核对。",
                     t,
                 )

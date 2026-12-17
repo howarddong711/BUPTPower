@@ -30,7 +30,7 @@ def main():
             op.add_argument(
                 "--verified", action="store_true", required=True, help="确认已核实在住资格"
             )
-    revoke = sub.add_parser("revoke", help="撤销成员及其所有设备、会话与订阅")
+    revoke = sub.add_parser("revoke", help="撤销成员及其查电授权、会话与订阅")
     revoke.add_argument("user_id", type=int)
     revoke.add_argument("--confirm", required=True, action="store_true")
     sub.add_parser("tick", help="执行一次维护与通知投递")
