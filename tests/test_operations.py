@@ -23,27 +23,25 @@ def test_install_restart_backup_and_revoke(tmp_path):
         "BP_SMTP_FROM": "",
     }
 
-    def cli(*args):
+    def cli(*args, stdin=None):
         return subprocess.run(
             [sys.executable, "-m", "buptpower", *args],
             env=env,
             capture_output=True,
+            input=stdin,
             encoding="utf8",
             check=True,
             timeout=15,
         ).stdout
 
-    record = cli(
-        "invite",
-        "--campus",
-        "西土城",
-        "--building",
-        "学五楼",
-        "--number",
-        "305",
-        "--name",
-        "测试成员",
+    cli("tick")
+    c = Settings(
+        tmp_path / "local/power.sqlite3", (tmp_path / "local/server.key").read_bytes(), mode="local"
     )
+    with connect(c, True) as db:
+        uid = accounts.account(db, "old-account", "测试成员", now())
+        accounts.bind(db, c, uid, "西土城", "学五楼", "305", now())
+    record = cli("link-email", "1", "--verified", stdin="test@bupt.edu.cn\n")
     assert "成员 #1" in record
     assert "测试成员" in cli("members")
     cli("tick")
@@ -65,7 +63,8 @@ def test_same_untimed_value_does_not_renew_age(tmp_path):
     init(c)
     t = now()
     with connect(c, True) as db:
-        uid, _ = accounts.invite(db, c, "测试", "西土城", "学五楼", "101", t - 100000)
+        uid = accounts.account(db, "member", "测试", t - 100000)
+        accounts.bind(db, c, uid, "西土城", "学五楼", "101", t - 100000)
         rid = accounts.user(db, uid)["room"]
         assert monitor.save_reading(db, c, rid, 8, t - 46000, t - 46000, "server", False) == "new"
         assert monitor.save_reading(db, c, rid, 8, t, t, "server", False) == "duplicate"

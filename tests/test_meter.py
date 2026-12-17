@@ -49,8 +49,10 @@ def live(tmp_path, monkeypatch):
     app = create(c, worker=False)
     h = TestClient(app, base_url=c.origin, headers={"Origin": c.origin})
     with connect(c, True) as db:
-        uid, code = accounts.invite(db, c, "同学", "西土城", "学五楼", "305", now() - 3600)
-    assert h.post("/api/auth/local", json={"code": code}).is_success
+        uid = accounts.account(db, "member", "同学", now())
+        accounts.bind(db, c, uid, "西土城", "学五楼", "305", now() - 3600)
+        code = accounts.new_session(db, c, uid, now())
+    h.cookies.set("__Host-bp-local-mail", code, domain="site.test", path="/")
     data = h.post("/api/meter/start", json={}).json()
     q = parse_qs(urlsplit(data["url"]).query)
     assert q["code_challenge_method"] == ["S256"]

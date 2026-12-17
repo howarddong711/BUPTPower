@@ -86,13 +86,38 @@ def bind(db, c, uid, campus, building, number, t, scope=""):
     return rid
 
 
-def invite(db, c, name, campus, building, number, t):
-    if c.mode != "local":
-        raise Problem(400, "个人访问码只适用于自部署模式。")
-    key = token()
-    uid = account(db, digest(c, "local", key), name, t)
-    bind(db, c, uid, campus, building, number, t)
-    return uid, key
+def mailbox(c, email):
+    address = str(email).strip().lower()
+    if (
+        c.mode != "local"
+        or address.rsplit("@", 1)[-1] not in c.login_domains
+        or not address.isascii()
+    ):
+        raise Problem(422, "请使用本站支持的邮箱域名。")
+    return address, digest(c, "login-email", address)
+
+
+def link_mailbox(db, c, uid, email):
+    address, subject = mailbox(c, email)
+    user(db, uid)
+    if db.execute(
+        "SELECT 1 FROM email_accounts WHERE user=? OR subject=?", (uid, subject)
+    ).fetchone():
+        raise Problem(409, "账号或邮箱已有绑定，不会自动合并。")
+    db.execute("INSERT INTO email_accounts VALUES(?,?)", (uid, subject))
+    db.execute("UPDATE users SET email=COALESCE(email, ?) WHERE id=?", (address, uid))
+    db.execute("DELETE FROM login_pins WHERE subject=?", (subject,))
+    db.execute("DELETE FROM sessions WHERE user=?", (uid,))
+
+
+def email_user(db, c, email, t):
+    address, subject = mailbox(c, email)
+    found = db.execute("SELECT user FROM email_accounts WHERE subject=?", (subject,)).fetchone()
+    if found:
+        return found[0]
+    uid = account(db, subject, "同学", t)
+    link_mailbox(db, c, uid, address)
+    return uid
 
 
 def request_bind(db, uid, campus, building, number, t):
@@ -113,7 +138,7 @@ def approve(db, c, receipt, t):
     r = db.execute(
         "SELECT * FROM requests WHERE receipt=? AND created>?", (receipt.upper(), t - 7 * DAY)
     ).fetchone()
-    if not r or c.mode != "campus":
+    if not r or c.mode not in ("campus", "local"):
         raise Problem(404, "没有有效的待核验申请。")
     bind(db, c, r["user"], r["campus"], r["building"], r["number"], t)
     return r["user"]
@@ -124,7 +149,7 @@ def expire(db, c, t):
         "SELECT id FROM users WHERE room IS NOT NULL AND expires<=?", (t,)
     ).fetchall():
         leave(db, r["id"])
-    for table in ("sessions", "codes", "flows", "meter_flows"):
+    for table in ("sessions", "codes", "flows", "meter_flows", "login_pins"):
         db.execute(f"DELETE FROM {table} WHERE expires<=?", (t,))
     db.execute("DELETE FROM requests WHERE created<=?", (t - 7 * DAY,))
     db.execute("DELETE FROM limits WHERE start<?", (t - 2 * DAY,))

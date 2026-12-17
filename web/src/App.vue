@@ -62,6 +62,8 @@ const deliveryLabels: Record<string, string> = {
   sending: '正在投递',
 }
 const mode = ref<Mode>('demo')
+const mailEnabled = ref(false)
+const loginDomains = ref<string[]>([])
 const page = ref<Page>('overview')
 const modal = ref<Modal>(null)
 const booting = ref(true),
@@ -148,6 +150,8 @@ async function load(auto = false) {
     if (call !== seq) return
     fatal.value = ''
     mode.value = result.mode
+    mailEnabled.value = !!result.mail
+    loginDomains.value = result.login_domains || []
     data.value = result.user ? result : null
     if (!data.value?.room) modal.value = null
     current.value = result.server_time || Math.floor(Date.now() / 1000)
@@ -253,6 +257,8 @@ onUnmounted(() => {
     :data="data"
     :mode="mode"
     :loginFailed="loginFailed"
+    :mail-enabled="mailEnabled"
+    :login-domains="loginDomains"
     @refresh="load()"
     @logout="logout"
   />

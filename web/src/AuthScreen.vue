@@ -3,10 +3,16 @@ import { ref } from 'vue'
 import { ArrowRight, ShieldCheck, BadgeCheck, LogOut } from '@lucide/vue'
 import { api, type Mode, type Snapshot } from './core'
 import Campus from './Campus.vue'
-const p = defineProps<{ mode: Mode; data: Snapshot | null; loginFailed: boolean }>()
+import Guest from './Guest.vue'
+const p = defineProps<{
+  mode: Mode
+  data: Snapshot | null
+  loginFailed: boolean
+  mailEnabled: boolean
+  loginDomains: string[]
+}>()
 const emit = defineEmits<{ refresh: []; logout: [] }>()
-const code = ref(''),
-  campus = ref('西土城'),
+const campus = ref('西土城'),
   building = ref(''),
   number = ref(''),
   error = ref(''),
@@ -15,8 +21,7 @@ async function submit() {
   error.value = ''
   busy.value = true
   try {
-    if (p.mode === 'local') await api('auth/local', { code: code.value.trim() })
-    else if (p.mode === 'demo') await api('auth/demo', {})
+    if (p.mode === 'demo') await api('auth/demo', {})
     else if (!p.data) {
       location.assign('/api/auth/cas')
       return
@@ -31,7 +36,13 @@ async function submit() {
 }
 </script>
 <template>
-  <main class="signin">
+  <Guest
+    v-if="mode === 'local' && !data"
+    :enabled="mailEnabled"
+    :domains="loginDomains"
+    @refresh="emit('refresh')"
+  />
+  <main v-else class="signin">
     <div class="signin-card">
       <div class="hero">
         <Campus />
@@ -42,20 +53,7 @@ async function submit() {
       </div>
       <form class="stack" @submit.prevent="submit">
         <div class="brand"><img src="/logo.svg" alt="" />BUPT<span>Power</span></div>
-        <template v-if="mode === 'local'">
-          <h2>使用访问码登录</h2>
-          <label
-            >个人访问码<input
-              v-model="code"
-              required
-              minlength="8"
-              type="password"
-              autocomplete="current-password"
-              placeholder="请输入部署者为你签发的访问码"
-          /></label>
-          <p class="muted">访问码仅供本人使用，不需要输入学校密码。</p>
-        </template>
-        <template v-else-if="!data">
+        <template v-if="!data">
           <h2>{{ mode === 'demo' ? '体验宿舍电量监控' : '登录 BUPTPower' }}</h2>
           <p class="muted">
             {{
@@ -92,15 +90,13 @@ async function submit() {
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <button type="submit" class="primary" :disabled="busy">
           {{
-            mode === 'local'
-              ? '登录'
-              : mode === 'demo'
-                ? '进入演示'
-                : !data
-                  ? '使用北邮统一认证登录'
-                  : data.request
-                    ? '检查核验结果'
-                    : '提交申请'
+            mode === 'demo'
+              ? '进入演示'
+              : !data
+                ? '使用北邮统一认证登录'
+                : data.request
+                  ? '检查核验结果'
+                  : '提交申请'
           }}
           <ArrowRight :size="17" />
         </button>

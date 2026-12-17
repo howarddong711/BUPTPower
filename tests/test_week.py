@@ -21,7 +21,8 @@ def test_week_with_restarts_and_roommates(tmp_path):
     with connect(c, True) as db:
         ids = []
         for i in range(6):
-            uid, _ = accounts.invite(db, c, "住户" + str(i), "西土城", "学五楼", "311", start)
+            uid = accounts.account(db, str(i), "住户" + str(i), start)
+            accounts.bind(db, c, uid, "西土城", "学五楼", "311", start)
             ids.append(uid)
             db.execute("UPDATE users SET threshold=? WHERE id=?", (5 + i * 2, uid))
         for uid in ids[:2]:

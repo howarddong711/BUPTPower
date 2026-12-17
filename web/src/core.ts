@@ -21,6 +21,7 @@ export interface Account {
   expires: number | null
 }
 export interface Snapshot {
+  login_domains?: string[]
   mode: Mode
   user: Account
   mail: boolean
@@ -163,14 +164,15 @@ export function exportReadings(readings: Reading[]) {
 export const schoolPage = 'https://app.bupt.edu.cn/buptdf/wap/default/chong'
 
 // Process pasted text locally. Only the confirmed kWh and timestamp go to the server.
-export function parseBill(text: string, room: RoomLabel) {
+export function parseBill(text: string, room?: RoomLabel) {
   const body = text.normalize('NFKC').trim()
   const balances = [...body.matchAll(/剩余电量\s*:\s*(\d{1,6}(?:\.\d{1,3})?)\s*度/g)]
   if (balances.length !== 1 || +balances[0][1] > 100000)
     throw Error('请复制一条含“剩余电量”和度数的查询结果。')
   const fields = [...body.matchAll(/(校区|公寓|楼层|宿舍)\s*:?\s*([^\s]+)/g)]
-  const prefixed = room.campus === '西土城' && room.building === '学五楼'
+  const prefixed = room?.campus === '西土城' && room.building === '学五楼'
   for (const [, label, value] of fields) {
+    if (!room) break
     const expected =
       label === '校区'
         ? room.campus

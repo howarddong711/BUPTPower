@@ -38,6 +38,7 @@ class Settings:
     interval: int = 10800
     stale_after: int = 28800
     cas: str = ""
+    login_domains: tuple[str, ...] = ("bupt.edu.cn",)
     smtp_host: str = ""
     smtp_port: int = 465
     smtp_user: str = ""
@@ -91,6 +92,8 @@ class Settings:
             raise ValueError("采集间隔需为 30 至 1440 分钟，过期时间不能小于间隔")
         if self.smtp_tls not in {"ssl", "starttls"} or not 1 <= self.membership_days <= 365:
             raise ValueError("不支持的邮件传输方式或成员有效期")
+        if not self.login_domains or any(not d or "@" in d or "*" in d for d in self.login_domains):
+            raise ValueError("请配置允许登录的邮箱域名，多个域名用逗号分隔")
         if bool(self.smtp_host) != bool(self.sender) or any(c in self.sender for c in "\r\n"):
             raise ValueError("SMTP 主机和发件人必须一起配置")
         return self
@@ -125,6 +128,11 @@ def config() -> Settings:
         meter_client=get("BP_METER_CLIENT_ID", ""),
         trusted_proxy=get("BP_TRUSTED_PROXY", "").strip(),
         cas=get("BP_CAS_BASE", "").rstrip("/"),
+        login_domains=tuple(
+            d.strip().lower()
+            for d in get("BP_LOGIN_DOMAINS", "bupt.edu.cn").split(",")
+            if d.strip()
+        ),
         smtp_host=get("BP_SMTP_HOST", ""),
         smtp_port=int(get("BP_SMTP_PORT", "465")),
         smtp_user=get("BP_SMTP_USER", ""),

@@ -3,13 +3,13 @@ import logging
 from pathlib import Path
 
 import uvicorn
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from . import accounts, delivery
 from .app import create
 from .config import config
 from .db import Problem, connect, init, now
-from .models import Binding, Name
+from .models import Email
 
 
 def main():
@@ -18,9 +18,9 @@ def main():
     run = sub.add_parser("serve", help="运行网站与后台任务")
     run.add_argument("--host", default="127.0.0.1")
     run.add_argument("--port", type=int, default=8765)
-    invite = sub.add_parser("invite", help="自部署版为一位已核验的住户签发独立访问码")
-    for field in ("campus", "building", "number", "name"):
-        invite.add_argument("--" + field, required=True)
+    link = sub.add_parser("link-email", help="为已核验的旧账号绑定登录邮箱")
+    link.add_argument("user_id", type=int)
+    link.add_argument("--verified", required=True, action="store_true")
     sub.add_parser("pending", help="列出待核验申请")
     sub.add_parser("members", help="按编号列出已核准的住宿关系")
     for cmd in ("approve", "reject"):
@@ -66,11 +66,10 @@ def main():
         with connect(c, True) as db:
             t = now()
             accounts.expire(db, c, t)
-            if args.command == "invite":
-                info = Binding(campus=args.campus, building=args.building, number=args.number)
-                name = TypeAdapter(Name).validate_python(args.name)
-                uid, key = accounts.invite(db, c, name, info.campus, info.building, info.number, t)
-                print(f"成员 #{uid} · {c.origin}\n个人访问码（只显示一次，请私下保管）\n{key}")
+            if args.command == "link-email":
+                address = Email(email=input("已确认归属的登录邮箱 ")).email
+                accounts.link_mailbox(db, c, args.user_id, address)
+                print(f"已为成员 #{args.user_id} 关联邮箱，下次登录需邮箱验证")
             if args.command == "pending":
                 for row in db.execute(
                     "SELECT receipt,campus,building,number,created FROM requests"

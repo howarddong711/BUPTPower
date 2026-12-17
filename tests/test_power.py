@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from buptpower import accounts, auth, delivery, models, monitor
 from buptpower.app import create
 from buptpower.config import Settings
-from buptpower.db import Problem, connect, init, now
+from buptpower.db import Problem, connect, init, now, token
 
 
 @pytest.fixture
@@ -26,15 +26,17 @@ def client(c):
 
 def members(c, n=1, room="101"):
     with connect(c, True) as db:
-        return [
-            accounts.invite(db, c, "同学" + str(i), "西土城", "学一楼", room, now() - 3600)
-            for i in range(n)
-        ]
+        people = []
+        for i in range(n):
+            uid = accounts.account(db, token(), "同学" + str(i), now())
+            accounts.bind(db, c, uid, "西土城", "学一楼", room, now() - 3600)
+            people.append((uid, accounts.new_session(db, c, uid, now())))
+        return people
 
 
 def logged(c, code):
     http = client(c)
-    assert http.post("/api/auth/local", json={"code": code}).is_success
+    http.cookies.set("bp-local-mail", code, domain="127.0.0.1", path="/")
     return http
 
 
@@ -44,7 +46,12 @@ def get(http):
 
 @pytest.mark.parametrize("trusted", [True, False])
 def test_only_trusted_proxy_can_separate_login_rate_limits(cfg, trusted):
-    c = replace(cfg, trusted_proxy="127.0.0.1" if trusted else "")
+    c = replace(
+        cfg,
+        smtp_host="smtp.invalid",
+        sender="test@example.org",
+        trusted_proxy="127.0.0.1" if trusted else "",
+    )
     http = TestClient(
         create(c, worker=False),
         base_url=c.origin,
@@ -54,15 +61,19 @@ def test_only_trusted_proxy_can_separate_login_rate_limits(cfg, trusted):
 
     def attempt(ip):
         return http.post(
-            "/api/auth/local", json={"code": "invalid-code"}, headers={"X-Real-IP": ip}
+            "/api/auth/email/verify",
+            json={"code": "123456", "email": "abc@bupt.edu.cn"},
+            headers={"X-Real-IP": ip},
         ).status_code
 
     for _ in range(10):
-        assert attempt("192.0.2.1") == 401
+        assert attempt("192.0.2.1") == 400
     assert attempt("192.0.2.1") == 429
-    assert attempt("192.0.2.2") == (401 if trusted else 429)
+    assert attempt("192.0.2.2") == (400 if trusted else 429)
     with pytest.raises(ValueError):
-        replace(cfg, trusted_proxy="*").validate()
+        replace(
+            cfg, smtp_host="smtp.invalid", sender="test@example.org", trusted_proxy="*"
+        ).validate()
 
 
 def test_same_dorm_with_official_prefix(cfg):
@@ -72,7 +83,8 @@ def test_same_dorm_with_official_prefix(cfg):
     with connect(cfg, True) as db:
         for number in ("5-305", "305"):
             info = room("西土城", number)
-            accounts.invite(db, cfg, "同学", info.campus, info.building, info.number, now())
+            uid = accounts.account(db, token(), "同学", now())
+            accounts.bind(db, cfg, uid, info.campus, info.building, info.number, now())
         assert db.execute("SELECT count(*) FROM rooms").fetchone()[0] == 1
         assert db.execute("SELECT number FROM rooms").fetchone()[0] == "305"
     assert room("沙河", "5-305").number == "5-305"
@@ -223,15 +235,16 @@ def test_local_isolation_and_inputs(cfg):
         == 403
     )
     assert h.post("/api/auth/local", content="invalid").status_code == 415
-    assert h.post("/api/auth/local", json={"code": code, "password": "never"}).status_code == 422
-    assert h.post("/api/auth/local", json={"code": code}).is_success
+    assert h.post("/api/auth/local", json={"code": code}).status_code == 404
+    assert (
+        h.post(
+            "/api/auth/email/send", json={"email": "user@bupt.edu.cn", "password": "never"}
+        ).status_code
+        == 422
+    )
+    h = logged(cfg, code)
     assert h.get("/api/session").headers["Cache-Control"] == "no-store"
     assert h.post("/api/manual", json={"remaining": 1, "room": 123}).status_code == 422
-
-    for _ in range(8):
-        h.post("/api/auth/local", json={"code": "invalid-code"})
-    assert h.post("/api/auth/local", json={"code": code}).is_success
-    assert h.post("/api/auth/local", json={"code": code}).status_code == 429
 
 
 def test_membership_expiry_removes_stale_data(cfg):
@@ -244,7 +257,7 @@ def test_membership_expiry_removes_stale_data(cfg):
         for table in ("meter_grants", "rooms", "readings", "sessions", "notices"):
             assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
 
-    assert h.post("/api/auth/local", json={"code": key}).status_code == 401
+    assert get(h)["user"] is None
 
 
 def test_cas_single_use_flow_and_review(cfg, monkeypatch):

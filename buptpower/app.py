@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import accounts, auth, delivery, meter, models, monitor
+from . import accounts, auth, delivery, email_login, meter, models, monitor
 from .config import Settings
 from .db import Problem, connect, digest, init, now, rate
 from .views import dashboard
@@ -22,6 +22,8 @@ from .views import dashboard
 def create(c: Settings, worker=True):
     init(c)
     cookie = ("__Host-bp-" if c.secure else "bp-") + c.mode
+    if c.mode == "local":
+        cookie += "-mail"
     flow_cookie = cookie + "-login"
 
     async def background():
@@ -135,7 +137,12 @@ def create(c: Settings, worker=True):
             except Problem as exc:
                 if exc.status != 401:
                     raise
-        return {"mode": c.mode, "user": None}
+        return {
+            "mode": c.mode,
+            "user": None,
+            "mail": c.mail,
+            "login_domains": c.login_domains if c.mode == "local" else [],
+        }
 
     @app.post("/api/auth/demo")
     def preview(req: Request, res: Response):
@@ -147,18 +154,8 @@ def create(c: Settings, worker=True):
             login(db, req, res, uid, t)
         return {"ok": True}
 
-    @app.post("/api/auth/local")
-    def local(payload: models.Local, req: Request, res: Response):
-        only("local")
-        rate(c, "local:" + remote(req), 10, 300)
-        with connect(c, True) as db:
-            row = db.execute(
-                "SELECT * FROM users WHERE subject=?", (digest(c, "local", payload.code),)
-            ).fetchone()
-            if not row or not row["room"] or row["expires"] <= now():
-                raise Problem(401, "访问码无效或已过期，请联系部署者。")
-            login(db, req, res, row["id"], now())
-        return {"ok": True}
+    if c.mode == "local":
+        email_login.routes(app, c, remote, login, cookie + "-otp")
 
     @app.get("/api/auth/cas")
     def cas_login(req: Request):
@@ -200,7 +197,7 @@ def create(c: Settings, worker=True):
 
     @app.post("/api/binding")
     async def bind(p: models.Binding, ctx=Depends(tx, scope="function")):
-        only("campus")
+        only("campus", "local")
         db, u, t = ctx
         return {"receipt": accounts.request_bind(db, u["id"], p.campus, p.building, p.number, t)}
 
