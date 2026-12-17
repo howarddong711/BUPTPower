@@ -16,7 +16,10 @@ COPY --from=web /src/web/dist/ ./web/dist/
 COPY collector/ ./collector/
 COPY tools/pack_collector.py ./tools/pack_collector.py
 COPY LICENSE THIRD_PARTY_NOTICES.txt ./
-RUN python tools/pack_collector.py && groupadd --gid 11001 power && useradd -M -u 11001 -g 11001 power && mkdir /data && chown power:power /data
+RUN python tools/pack_collector.py \
+    && groupadd --gid 11001 power && useradd -M -u 11001 -g 11001 power \
+    && chmod -R a+rX /app/buptpower /app/web/dist \
+    && install -d -m 700 -o power -g power /data
 USER power
 EXPOSE 8765
 ENTRYPOINT ["python","-m","buptpower"]
