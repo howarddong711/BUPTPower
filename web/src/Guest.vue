@@ -1,15 +1,80 @@
 <script setup lang="ts">
-import { ref, onUnmounted } from 'vue'
-import { ArrowUpRight, Bell, ClipboardPaste, Mail, ShieldCheck, X, Zap } from '@lucide/vue'
-import { api, parseBill, schoolPage } from './core'
+import { ref, onUnmounted, onMounted, computed } from 'vue'
+import { Bell, Mail, ShieldCheck, Zap, Monitor, RefreshCw, Clock3, Radio } from '@lucide/vue'
+import { api, fmt } from './core'
 import Campus from './Campus.vue'
 import Dialog from './Dialog.vue'
 
 defineProps<{ enabled: boolean; domains: string[] }>()
 const emit = defineEmits<{ refresh: [] }>()
-const campus = ref('西土城')
-const result = ref<ReturnType<typeof parseBill> | null>(null)
-const pasteError = ref('')
+type Display = {
+  state: string
+  ref?: string
+  expires?: number
+  remaining?: number | null
+  observed?: number
+  received?: number
+  campus?: string
+  building?: string
+  room?: string
+  next_check?: number
+  samples?: number
+  stale?: boolean
+}
+const screen = ref<Display>({ state: 'loading' })
+const messages: Record<string, string> = {
+  loading: '正在读取监控状态',
+  guest: '首次使用，确认这台设备',
+  pending: '等待确认浏览器',
+  login_window: '等待住户完成学校登录',
+  login_timeout: '学校登录窗口已过期',
+  selecting: '正在自动选择宿舍',
+  checking: '正在查询学校电量',
+  monitoring: '自动监控中',
+  reauth: '学校登录已过期，监控暂停',
+  limited: '学校限制查询，监控暂停',
+  finished: '本轮监控已结束',
+  paused: '监控暂停，请检查数据源',
+  unavailable: '暂无可用的监控数据源',
+  offline: '查电进程已离线',
+  room_unverified: '无法核对房间，已停止查询',
+  no_new_result: '未获得新读数，监控暂停',
+}
+const screenError = ref('')
+const requesting = ref(false)
+const linked = computed(() => !['loading', 'guest', 'pending'].includes(screen.value.state))
+let poll = 0
+let generation = 0
+async function sync(action = '') {
+  const call = ++generation
+  if (action) requesting.value = true
+  window.clearTimeout(poll)
+  try {
+    const value = await api<Display>('display' + action, action ? {} : undefined)
+    if (call !== generation) return
+    screen.value = value
+    screenError.value = ''
+  } catch (e) {
+    if (call === generation) screenError.value = (e as Error).message
+  } finally {
+    if (call === generation) {
+      requesting.value = false
+      const state = screen.value.state
+      if (state !== 'guest' || screenError.value)
+        poll = window.setTimeout(
+          () => sync(),
+          ['pending', 'selecting', 'checking', 'login_window', 'login_timeout'].includes(state)
+            ? 5000
+            : 30000,
+        )
+    }
+  }
+}
+onMounted(() => sync())
+onUnmounted(() => {
+  generation++
+  window.clearTimeout(poll)
+})
 const showLogin = ref(false)
 const email = ref('')
 const pin = ref('')
@@ -20,22 +85,6 @@ const cooldown = ref(0)
 let timer = 0
 onUnmounted(() => window.clearInterval(timer))
 
-function selectCampus(v: string) {
-  campus.value = v
-  clear()
-}
-function clear() {
-  result.value = null
-  pasteError.value = ''
-}
-function paste(e: ClipboardEvent) {
-  clear()
-  try {
-    result.value = parseBill(e.clipboardData?.getData('text/plain') || '')
-  } catch (e) {
-    pasteError.value = (e as Error).message
-  }
-}
 function changeEmail() {
   sent.value = false
   error.value = pin.value = ''
@@ -84,89 +133,93 @@ async function submit() {
         <button v-if="enabled" class="secondary" @click="showLogin = true">
           <Mail :size="16" />邮箱登录
         </button>
-        <span v-else class="guest-label"><ShieldCheck :size="16" />无需本站账号</span>
+        <span v-else class="guest-label"><ShieldCheck :size="16" />仅限已确认设备</span>
       </div>
     </header>
     <main class="guest-width">
       <section class="hero guest-hero">
         <Campus />
         <div class="guest-copy">
-          <span><Zap :size="16" />北京邮电大学</span>
-          <h1>宿舍电量查询</h1>
-          <p>学校查电，结果可粘贴识别。</p>
-        </div>
-      </section>
-      <div class="guest-panels">
-        <section class="panel stack">
-          <h2>选择校区</h2>
-          <div class="chooser" aria-label="校区" role="group">
-            <button
-              v-for="v in ['西土城', '沙河']"
-              :key="v"
-              :aria-pressed="campus === v"
-              @click="selectCampus(v)"
-            >
-              {{ v }}
-            </button>
-          </div>
-          <template v-if="campus === '西土城'">
-            <p class="muted">在学校页面选择公寓、楼层和宿舍，点击「查询」。学校可能要求统一认证。</p>
-            <a class="primary" :href="schoolPage" target="_blank" rel="noopener noreferrer"
-              >去学校查电 <ArrowUpRight :size="18"
-            /></a>
-            <p class="muted small">学 13、学 29 请用企业微信「公寓电费充值」。</p>
+          <span
+            ><Zap :size="16" />{{
+              screen.building ? screen.campus + ' · ' + screen.building + ' · ' + screen.room : '北京邮电大学'
+            }}</span
+          >
+          <template v-if="screen.remaining != null">
+            <h1 class="watts">{{ screen.remaining }} <small>度</small></h1>
+            <p>{{ screen.stale ? '上次读数已过期' : '剩余电量' }} · {{ fmt(screen.observed) }}</p>
           </template>
           <template v-else>
-            <p class="muted">打开北邮企业微信，选择「宿舍用电」中的「电量查询」，按学校页面提示选择宿舍。</p>
-            <a
-              class="primary"
-              href="https://hq.bupt.edu.cn/info/1006/1105.htm"
-              target="_blank"
-              rel="noopener noreferrer"
-              >查看学校用电指南 <ArrowUpRight :size="18"
-            /></a>
-            <p class="muted small">沙河新版平台请以所在公寓通知的入口为准。</p>
+            <h1>宿舍电量监控</h1>
+            <p>{{ linked ? '等待学校返回首条读数' : '后台查电，关掉网页也能更新。' }}</p>
           </template>
-        </section>
-        <section class="panel stack">
-          <div class="section-title">
-            <h2>查看查询结果</h2>
-            <span class="guest-label">可选</span>
-          </div>
-          <template v-if="!result">
-            <p class="muted">复制学校结果中包含「剩余电量」的文字，粘贴到下方识别度数和更新时间。</p>
-            <label class="paste-zone">
-              <ClipboardPaste :size="25" />
-              <input
-                type="text"
-                aria-label="粘贴查电结果"
-                placeholder="在这里粘贴查询结果"
-                autocomplete="off"
-                spellcheck="false"
-                @paste.prevent="paste"
-                @beforeinput.prevent
-                @drop.prevent
-              />
-            </label>
-            <p role="alert" v-if="pasteError" class="error">{{ pasteError }}</p>
-          </template>
-          <div v-else class="guest-reading" aria-live="polite">
-            <button class="icon" aria-label="清除读数" @click="clear"><X :size="18" /></button>
-            <span>剩余电量</span>
+        </div>
+      </section>
+      <section class="panel stack screen" aria-live="polite">
+        <div class="section-title">
+          <h2>
+            <component :is="linked ? Radio : Monitor" :size="20" />{{ messages[screen.state] || '监控暂停' }}
+          </h2>
+          <button
+            v-if="linked || screenError"
+            class="icon"
+            aria-label="同步最新记录"
+            :disabled="requesting"
+            @click="sync()"
+          >
+            <RefreshCw :size="18" />
+          </button>
+        </div>
+        <template v-if="screen.state === 'guest'">
+          <p class="muted">
+            目前仅对已接入的宿舍开放。确认后，这台浏览器可在 7 天内直接查看本寝最新电量，无需注册或输入密码。
+          </p>
+          <button class="primary" :disabled="requesting" @click="sync('/request')">申请查看本寝电量</button>
+        </template>
+        <template v-else-if="screen.state === 'pending'">
+          <p class="muted">
+            请将下方申请编号交给部署者核实。确认后本页自动显示电量，申请有效至
+            {{ fmt(screen.expires, 'time') }}。
+          </p>
+          <code class="display-code">{{ screen.ref }}</code>
+        </template>
+        <template v-else-if="linked">
+          <p
+            v-if="
+              screen.state === 'login_timeout' || screen.state === 'reauth' || screen.state === 'login_window'
+            "
+            class="muted"
+          >
+            需要住户在服务器私有窗口完成一次学校认证。之后系统会自动选择宿舍并查电。
+          </p>
+          <div class="read-times">
             <div>
-              <strong>{{ result.amount }}</strong> 度
+              <Clock3 :size="17" />最近一次采集<b>{{ fmt(screen.received) }}</b>
             </div>
-            <p>{{ result.stamp ? '学校更新时间 ' + result.stamp.replace('T', ' ') : '未提供更新时间' }}</p>
+            <div>
+              <RefreshCw :size="17" />下次计划查询<b>{{ fmt(screen.next_check) }}</b>
+            </div>
           </div>
-          <span class="secure"><ShieldCheck :size="15" />仅在当前页面识别，关闭后清除</span>
-        </section>
-      </div>
+          <p class="muted" v-if="screen.samples">
+            已取得 {{ screen.samples }} 条读数。刷新只同步服务器记录。
+          </p>
+        </template>
+        <p v-if="screenError" role="alert" class="error">{{ screenError }}</p>
+        <button
+          v-if="linked || screen.state === 'pending'"
+          class="text-button"
+          :disabled="requesting"
+          @click="sync('/forget')"
+        >
+          {{ linked ? '移除此设备' : '取消申请' }}
+        </button>
+      </section>
       <section class="panel guest-subscribe">
         <Bell :size="21" />
         <div>
           <h2>低电量提醒</h2>
           <p class="muted">
-            {{ enabled ? '使用邮箱登录，核验住宿关系后即可设置提醒。' : '邮件订阅暂未开放，查电无需注册。' }}
+            {{ enabled ? '使用邮箱登录，核验住宿关系后即可设置提醒。' : '邮件订阅暂未开放。' }}
           </p>
         </div>
         <button v-if="enabled" class="secondary" @click="showLogin = true">登录并订阅</button>
@@ -264,79 +317,48 @@ async function submit() {
 .guest-copy p {
   color: #eef5ff;
 }
-.guest-panels {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
+.screen h2,
+.read-times > div {
+  display: flex;
+  gap: 9px;
+  align-items: center;
 }
-.guest-panels h2 {
+.screen h2 {
   font-size: 18px;
 }
-.chooser {
-  display: flex;
-  padding: 4px;
-  background: #f0f4fa;
-  border-radius: 12px;
-}
-.chooser button {
-  flex: 1;
-  border-radius: 9px;
-  min-height: 37px;
-  color: var(--muted);
-}
-.chooser button[aria-pressed='true'] {
-  background: white;
-  color: var(--blue);
-  box-shadow: 0 2px 6px #21396812;
-  font-weight: 700;
-}
-.guest-panels .paste-zone {
-  position: relative;
-  justify-content: center;
-  align-items: center;
-  min-height: 110px;
-  color: var(--blue);
-  border: 1px dashed #a3bdf9;
-  background: #f6f9ff;
-  border-radius: 12px;
-}
-.paste-zone svg {
-  margin-bottom: 28px;
-}
-.paste-zone input {
-  position: absolute;
-  inset: 0;
-  height: 100%;
-  padding: 40px 0 0;
-  text-align: center;
-  background: transparent;
-  border: 0;
-  cursor: text;
-}
-.paste-zone input::placeholder {
-  color: #45628c;
-  font-size: 14px;
-}
-.guest-reading {
-  position: relative;
-  flex: 1;
-  background: #f3f8ff;
-  border-radius: 12px;
-  padding: 18px;
-  color: var(--muted);
-}
-.guest-reading .icon {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-}
-.guest-reading strong {
-  font-size: 40px;
-  font-weight: 800;
+.screen svg,
+.read-times svg {
   color: var(--blue);
 }
-.guest-reading p {
+.screen .primary {
+  align-self: flex-start;
+}
+.screen .text-button {
+  align-self: flex-start;
   font-size: 13px;
+}
+.guest-copy .watts {
+  font-size: 54px;
+}
+.watts small {
+  color: white;
+  font-size: 20px;
+}
+.read-times {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.read-times > div {
+  padding: 14px;
+  background: #f4f7ff;
+  border-radius: 10px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.read-times b {
+  margin-left: auto;
+  color: #152440;
 }
 .guest-subscribe {
   display: flex;
@@ -360,7 +382,7 @@ async function submit() {
   margin-top: 3px;
 }
 @media (max-width: 700px) {
-  .guest-panels {
+  .read-times {
     grid-template-columns: 1fr;
     gap: 14px;
   }
@@ -377,6 +399,12 @@ async function submit() {
     font-size: clamp(20px, 5.8vw, 28px);
     margin: 8px 0 4px;
   }
+  .guest-copy .watts {
+    font-size: 32px;
+  }
+  .screen .primary {
+    width: 100%;
+  }
   .guest-copy p {
     font-size: 12px;
   }
@@ -385,7 +413,7 @@ async function submit() {
     width: 53%;
     right: -6%;
   }
-  .guest-panels .stack {
+  .screen {
     gap: 12px;
   }
   .guest-subscribe {

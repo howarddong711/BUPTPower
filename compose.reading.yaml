@@ -1,0 +1,13 @@
+services:
+  power:
+    volumes:
+      - type: volume
+        source: reading
+        target: /run/buptpower-reading
+        read_only: true
+        volume:
+          nocopy: true
+volumes:
+  reading:
+    external: true
+    name: buptpower-private-reading

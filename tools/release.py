@@ -17,6 +17,7 @@ patterns = (
     "THIRD_PARTY_NOTICES.txt",
     "Dockerfile",
     "compose.yaml",
+    "compose.reading.yaml",
     "pyproject.toml",
     "uv.lock",
     "start.cmd",

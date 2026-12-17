@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import accounts, auth, delivery, email_login, meter, models, monitor
+from . import accounts, auth, delivery, display, email_login, meter, models, monitor
 from .config import Settings
 from .db import Problem, connect, digest, init, now, rate
 from .views import dashboard
@@ -155,6 +155,7 @@ def create(c: Settings, worker=True):
         return {"ok": True}
 
     if c.mode == "local":
+        display.routes(app, c, remote)
         email_login.routes(app, c, remote, login, cookie + "-otp")
 
     @app.get("/api/auth/cas")

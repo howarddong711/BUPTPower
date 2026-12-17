@@ -54,37 +54,46 @@ test('mobile website: paste, check, save once, share with roommate', async ({ pa
   await expect(page.getByText('宿舍电量偏低', { exact: true })).toBeVisible()
 })
 
-test('guest lookup is private and has no old login gate', async ({ page }) => {
-  const posts = []
-  page.on('request', (r) => {
-    if (r.method() === 'POST') posts.push(r.url())
-  })
+test('private screen: no school redirects or manual entry, auto update after approval', async ({ page }) => {
   await page.goto('http://127.0.0.1:18767')
-  await expect(page.getByRole('heading', { name: '宿舍电量查询' })).toBeVisible()
-  await expect(page.getByRole('link', { name: '去学校查电' })).toHaveAttribute(
-    'href',
-    'https://app.bupt.edu.cn/buptdf/wap/default/chong',
-  )
-  await expect(page.locator('body')).not.toContainText('访问码')
-  await expect(page.getByText('邮箱登录')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: '宿舍电量监控' })).toBeVisible()
+  await expect(page.getByText('申请查看本寝电量')).toBeVisible()
+  await expect(page.locator('a[href*="bupt.edu.cn"]')).toHaveCount(0)
+  await expect(page.locator('input')).toHaveCount(0)
   await expect(page.getByText(/订阅暂未开放/)).toBeVisible()
   for (const width of [1200, 390, 320]) {
     await page.setViewportSize({ width, height: 850 })
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
     if (process.env.BP_SHOTS)
       await page.screenshot({
-        path: resolve(process.env.BP_SHOTS, 'guest-' + width + '.png'),
+        path: resolve(process.env.BP_SHOTS, 'screen-' + width + '.png'),
         fullPage: true,
       })
   }
-  await page.getByLabel('粘贴查电结果').evaluate((el) => {
-    const clipboardData = new DataTransfer()
-    clipboardData.setData('text/plain', '更新时间: 2026-01-01 08:05:00 剩余电量: 7.20度 剩余赠送电量: 30度')
-    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
-  })
-  await expect(page.getByText('7.2', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '沙河' }).click()
-  await expect(page.getByText('7.2', { exact: true })).toHaveCount(0)
-  await expect(page.getByText('查看学校用电指南')).toBeVisible()
-  expect(posts).toEqual([])
+  await page.route('**/api/display/request', (r) =>
+    r.fulfill({ json: { state: 'pending', ref: 'SAMPLE', expires: 1800000000 } }),
+  )
+  await page.route('**/api/display', (r) =>
+    r.fulfill({
+      json: {
+        state: 'monitoring',
+        remaining: 17.2,
+        observed: 1800000000,
+        received: 1800000010,
+        samples: 2,
+        next_check: 1800021610,
+        building: '学五楼',
+        room: '5-301',
+        campus: '西土城',
+      },
+    }),
+  )
+  await page.getByText('申请查看本寝电量').click()
+  await expect(page.getByText('SAMPLE')).toBeVisible()
+  await expect(page.getByText('自动监控中')).toBeVisible({ timeout: 9000 })
+  await expect(page.locator('.watts')).toContainText('17.2')
+  if (process.env.BP_SHOTS)
+    await page.screenshot({ path: resolve(process.env.BP_SHOTS, 'screen-live.png'), fullPage: true })
+  await page.getByText('移除此设备').click()
+  await expect(page.getByText('申请查看本寝电量')).toBeVisible()
 })

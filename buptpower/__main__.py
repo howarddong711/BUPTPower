@@ -5,7 +5,7 @@ from pathlib import Path
 import uvicorn
 from pydantic import ValidationError
 
-from . import accounts, delivery
+from . import accounts, delivery, display
 from .app import create
 from .config import config
 from .db import Problem, connect, init, now
@@ -18,6 +18,10 @@ def main():
     run = sub.add_parser("serve", help="运行网站与后台任务")
     run.add_argument("--host", default="127.0.0.1")
     run.add_argument("--port", type=int, default=8765)
+    screen = sub.add_parser("allow-view", help="核验后让指定浏览器只读查看当前宿舍七天")
+    screen.add_argument("ref")
+    screen.add_argument("--verified", required=True, action="store_true")
+    sub.add_parser("clear-views", help="取消此站点全部试用浏览器的读数访问")
     link = sub.add_parser("link-email", help="为已核验的旧账号绑定登录邮箱")
     link.add_argument("user_id", type=int)
     link.add_argument("--verified", required=True, action="store_true")
@@ -66,6 +70,12 @@ def main():
         with connect(c, True) as db:
             t = now()
             accounts.expire(db, c, t)
+            if args.command == "allow-view":
+                display.approve(db, c, args.ref, t)
+                print("已确认该浏览器，授权七天内只读")
+            if args.command == "clear-views":
+                db.execute("DELETE FROM room_displays")
+                print("已取消浏览器只读权限")
             if args.command == "link-email":
                 address = Email(email=input("已确认归属的登录邮箱 ")).email
                 accounts.link_mailbox(db, c, args.user_id, address)

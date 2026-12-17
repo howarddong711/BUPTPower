@@ -149,7 +149,7 @@ def expire(db, c, t):
         "SELECT id FROM users WHERE room IS NOT NULL AND expires<=?", (t,)
     ).fetchall():
         leave(db, r["id"])
-    for table in ("sessions", "codes", "flows", "meter_flows", "login_pins"):
+    for table in ("sessions", "codes", "flows", "meter_flows", "login_pins", "room_displays"):
         db.execute(f"DELETE FROM {table} WHERE expires<=?", (t,))
     db.execute("DELETE FROM requests WHERE created<=?", (t - 7 * DAY,))
     db.execute("DELETE FROM limits WHERE start<?", (t - 2 * DAY,))
