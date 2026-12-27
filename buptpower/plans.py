@@ -119,6 +119,39 @@ def save(db, c, u, p, t):
     return summary(db, c, accounts.user(db, uid), t)
 
 
+def switch(db, c, u, payload, t):
+    """Suspend a user's deliveries while retaining the chosen schedule, channels and threshold."""
+    uid = u["id"]
+    plan = db.execute("SELECT * FROM plans WHERE user=?", (uid,)).fetchone()
+    if not plan or address(plan) != payload.room:
+        raise Problem(409, "提醒宿舍已变更，请刷新后再操作。")
+    if payload.enabled and not (plan["daily"] or plan["low_alert"]):
+        raise Problem(409, "请先在提醒设置中选择一种提醒。")
+    if bool(u["subscribed"]) == payload.enabled:
+        return summary(db, c, u, t)
+    if payload.enabled and u["email_on"] and not (c.mail and u["email"]):
+        raise Problem(409, "邮箱暂不可用，请在提醒设置中改为仅接收站内消息。")
+    next_at = next_time(t, plan["daily"], plan["last_day"]) if payload.enabled else None
+    db.execute("UPDATE plans SET next_at=? WHERE user=?", (next_at, uid))
+    db.execute("UPDATE users SET subscribed=? WHERE id=?", (payload.enabled, uid))
+    current = accounts.user(db, uid)
+    if not payload.enabled:
+        db.execute(
+            """DELETE FROM outbox WHERE state!='sent' AND notice IN
+               (SELECT id FROM notices WHERE user=?)""",
+            (uid,),
+        )
+    elif connected(db, c, current, payload.room, t):
+        last = monitor.latest(db, u["room"])
+        if (
+            last
+            and last["source"] == "server"
+            and max(u["joined"], t - c.stale_after) <= last["observed"] <= t
+        ):
+            monitor.evaluate(db, current, last["remaining"], t)
+    return summary(db, c, current, t)
+
+
 def activate(db, c, room, result, t, uid=None):
     """Attach opt-in pending plans only to the exact explicitly public source."""
     if result["state"] != "ok" or result["source"] != "public" or not sources.available(c, room):

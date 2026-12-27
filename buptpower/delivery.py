@@ -35,6 +35,21 @@ def login_html(c, pin, minutes):
 </div></div></body></html>"""
 
 
+def reminder_html(c, title, body):
+    text = "<br>".join(escape(line) for line in body.splitlines())
+    return f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"></head>
+<body style="margin:0;background:#f3f6fb;color:#162744;font:15px/1.75 sans-serif">
+<div style="padding:24px 12px">
+<div style="max-width:460px;margin:auto;background:white;padding:28px;border-radius:16px;border:1px solid #e0e8f4">
+<div style="font-size:21px;font-weight:bold">BUPT<span style="color:#225fee">Power</span></div>
+<h1 style="font-size:21px;margin:24px 0 12px">{escape(title)}</h1>
+<p style="padding:14px 18px;background:#f3f7ff;border-radius:12px;color:#16396b">{text}</p>
+<a href="{escape(c.origin)}" style="display:inline-block;padding:9px 20px;color:white;text-decoration:none;background:#225fee;border-radius:9px">查看电量和提醒</a>
+<p style="font-size:13px;color:#62728c;margin:24px 0 0">你在 BUPTPower 开启了邮件推送。可在网站的「提醒设置」中修改时间、关闭邮件或暂停提醒。</p>
+</div></div></body></html>"""
+
+
 def send(c, address, title, body, mid=None, *, html=None):
     if not c.mail:
         raise ValueError("没有配置邮件发送服务")
@@ -46,6 +61,10 @@ def send(c, address, title, body, mid=None, *, html=None):
     message["Message-ID"] = mid or make_msgid(domain=urlsplit(c.origin).hostname)
     footer = "\n\nBUPTPower · 如需退订，请进入「提醒设置」。" if mid else ""
     message.set_content(body + "\n\n" + c.origin + footer)
+    if mid:
+        html = html or reminder_html(c, title, body)
+        if c.smtp_host.lower() == "smtp.resend.com":
+            message["Resend-Idempotency-Key"] = mid.strip("<>").partition("@")[0]
     if html:
         message.add_alternative(html, subtype="html")
     context = ssl.create_default_context()
@@ -86,6 +105,15 @@ def deliver_one(c, t, transport=send):
             or (row["kind"] == "low" and not u["low"])
             or (row["kind"] == "recovered" and u["low"])
         )
+        if not obsolete and row["kind"] in ("low", "recovered"):
+            # Do not retry an old threshold alert after its underlying reading went stale.
+            obsolete = (
+                t - row["created"] > c.stale_after
+                or not db.execute(
+                    "SELECT 1 FROM readings WHERE room=? AND observed BETWEEN ? AND ?",
+                    (u["room"], max(u["joined"], t - c.stale_after), t),
+                ).fetchone()
+            )
         if not obsolete and row["kind"] == "daily":
             plan = db.execute("SELECT * FROM plans WHERE user=?", (u["id"],)).fetchone()
             obsolete = (

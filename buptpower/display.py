@@ -61,14 +61,18 @@ def present(r, t):
     elif active or r.state in {
         "limited",
         "finished",
+        "snapshot",
         "reauth",
         "login_timeout",
         "room_unverified",
+        "stale",
         "no_new_result",
     }:
         phase = r.state
     else:
         phase = "paused"
+    if r.ends is not None and t >= r.ends and (active or phase == "snapshot"):
+        phase = "finished"
     latest = (
         r.latest
         if r.latest and 0 < r.latest[0] <= t + 300 and r.received and r.received <= t + 30
@@ -90,6 +94,10 @@ def present(r, t):
 
 def cookie_name(c):
     return ("__Host-" if c.secure else "") + "power-view"
+
+
+def receipt_cookie(c):
+    return cookie_name(c) + "-receipt"
 
 
 def grant_for(db, c, req, t):
@@ -128,7 +136,15 @@ def routes(app, c, remote):
             report = approved(db, c, req, t)
             if not report:
                 return {"state": "unavailable"}
-            return {"state": present(report, t)["state"], "expires": grant["expires"]}
+            from .sources import device_result
+
+            result = device_result(c, report, t)
+            view = {"state": present(report, t)["state"], "expires": grant["expires"]}
+            if result["state"] == "ok":
+                view["ready"] = True
+            elif result["state"] in ("stale", "finished", "unavailable"):
+                view["state"] = result["state"]
+            return view
 
     @app.post("/api/display/request")
     def request(req: Request, res: Response):
@@ -156,4 +172,5 @@ def routes(app, c, remote):
         with connect(c, True) as db:
             db.execute("DELETE FROM room_displays WHERE hash=?", (key(req),))
         res.delete_cookie(cookie, secure=c.secure, httponly=True, samesite="strict")
+        res.delete_cookie(receipt_cookie(c), secure=c.secure, httponly=True, samesite="strict")
         return {"state": "guest"}

@@ -4,7 +4,7 @@ import hmac
 import json
 
 import httpx
-from fastapi import Request
+from fastapi import Request, Response
 from fastapi.responses import RedirectResponse
 
 from . import accounts, display, meter, models, monitor, plans, sources
@@ -42,14 +42,41 @@ def used(db, key):
     return bool(db.execute("SELECT 1 FROM guest_queries WHERE hash=?", (key,)).fetchone())
 
 
+def receipt_tag(c, req, owner, value):
+    # This proof is bound to a single reading and this approved browser.
+    # A new sample is never accessible on the strength of a previous lookup.
+    data = [owner, req.cookies.get(display.cookie_name(c), ""), value]
+    return digest(c, "view-receipt", json.dumps(data, sort_keys=True))
+
+
+def previous(db, c, req, owner, t):
+    proof = req.cookies.get(display.receipt_cookie(c), "")
+    if len(proof) != 64 or not proof.isascii() or not used(db, owner):
+        return None
+    report = display.approved(db, c, req, t)
+    if not report or report.state != "snapshot":
+        return None
+    value = sources.device_result(c, report, t)
+    if value.get("single") and hmac.compare_digest(receipt_tag(c, req, owner, value), proof):
+        return value
+    return None
+
+
 def context(db, c, req, res, u, t):
-    return {
-        "guest_used": not u and used(db, visitor(c, req, t, res)),
+    owner = None if u else visitor(c, req, t, res)
+    result = {
+        "guest_used": bool(owner and used(db, owner)),
         "public_campuses": c.public_campuses if c.public_meter else [],
         "authorization": c.meter_enabled,
         "private_feed": display.FEED.parent.is_dir(),
         "plan": plans.summary(db, c, u, t) if u else None,
     }
+    if result["private_feed"] and display.grant_for(db, c, req, t):
+        # No address or reading is disclosed by the session endpoint.
+        result["device"] = True
+        if owner and result["guest_used"] and previous(db, c, req, owner, t):
+            result["receipt"] = True
+    return result
 
 
 def routes(app, c, remote, me, raw):
@@ -66,7 +93,7 @@ def routes(app, c, remote, me, raw):
             return u, digest(c, "lookup-session", raw(req))
         return None, visitor(c, req, t)
 
-    def finish(db, req, owner, result, t):
+    def finish(db, req, owner, result, t, res=None):
         u, current = identity(db, req, t)
         if owner != current:
             raise Problem(409, "账号状态已变化，请刷新页面。")
@@ -78,10 +105,19 @@ def routes(app, c, remote, me, raw):
             ).rowcount
         ):
             return {"state": "login_required"}
+        if not u and res is not None and result.get("single"):
+            res.set_cookie(
+                display.receipt_cookie(c),
+                receipt_tag(c, req, owner, result),
+                secure=c.secure,
+                httponly=True,
+                samesite="strict",
+                max_age=max(0, result["valid_until"] - t),
+            )
         return result
 
     @app.post("/api/query")
-    def lookup(req: Request, room: models.Room):
+    def lookup(req: Request, res: Response, room: models.Room):
         rate(c, "query-ip:" + remote(req), 90, 300)
         t = now()
         with connect(c) as db:
@@ -120,7 +156,39 @@ def routes(app, c, remote, me, raw):
                 result = sources.private(db, c, req, room, now()) or {"state": "unavailable"}
             if result["state"] == "ok" and result["source"] == "public" and u:
                 plans.activate(db, c, room, result, now(), u["id"])
-            return finish(db, req, owner, result, now())
+            return finish(db, req, owner, result, now(), res)
+
+    @app.post("/api/query/device")
+    def device_lookup(req: Request, res: Response):
+        # Only the approved room, never query a provider or fall back to a different source.
+        rate(c, "query-ip:" + remote(req), 90, 300)
+        t = now()
+        with connect(c, True) as db:
+            u, owner = identity(db, req, t)
+            if not u and used(db, owner):
+                return {"state": "login_required"}
+            report = display.approved(db, c, req, t)
+            if not report:
+                return {"state": "unavailable"}
+            return finish(db, req, owner, sources.device_result(c, report, t), t, res)
+
+    @app.post("/api/query/device/receipt")
+    def view_previous(req: Request):
+        rate(c, "query-ip:" + remote(req), 90, 300)
+        t = now()
+        with connect(c) as db:
+            u, owner = identity(db, req, t)
+            if not u:
+                value = previous(db, c, req, owner, t)
+                if value:
+                    return value
+        return {"state": "finished"}
+
+    @app.post("/api/plan/state")
+    def switch_plan(req: Request, payload: models.PlanState):
+        t = now()
+        with connect(c, True) as db:
+            return plans.switch(db, c, me(db, req, t), payload, t)
 
     @app.post("/api/plan")
     def save_plan(req: Request, p: models.Plan):

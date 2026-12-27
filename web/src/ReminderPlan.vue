@@ -4,13 +4,21 @@ import { AlarmClock, BatteryLow, Mail } from '@lucide/vue'
 import { api, type Snapshot } from './core'
 import { label, type Plan, type Dorm } from './lookup'
 import Dialog from './Dialog.vue'
-const props = defineProps<{ data: Snapshot; room: Dorm; plan: Plan | null; privateOnly: boolean }>()
+const props = defineProps<{
+  data: Snapshot
+  room: Dorm
+  plan: Plan | null
+  privateOnly: boolean
+  access: string
+}>()
 const emit = defineEmits<{ close: []; saved: [string] }>()
 const low = ref(props.plan?.low_alert ?? true)
 const daily = ref(props.plan ? Boolean(props.plan.daily) : true)
 const time = ref(props.plan?.daily || '08:00')
 const threshold = ref(props.data.user.threshold)
-const email = ref(props.plan ? props.data.user.email_on : !!props.data.user.email)
+const email = ref(
+  props.data.mail && !!props.data.user.email && (props.plan ? props.data.user.email_on : true),
+)
 const enabled = computed(() => low.value || daily.value)
 const busy = ref(false),
   error = ref('')
@@ -24,7 +32,7 @@ async function save() {
       low_alert: low.value,
       daily: daily.value ? time.value : null,
       email_on: enabled.value && email.value,
-      threshold: Number(threshold.value),
+      threshold: low.value ? Number(threshold.value) : props.data.user.threshold,
     })
     emit(
       'saved',
@@ -43,9 +51,14 @@ async function save() {
       <div class="info-box">
         <b>{{ label(room) }}</b>
         <p v-if="privateOnly">设备专属读数只在已确认的浏览器显示。此计划需要独立的账号授权后才能发送电量。</p>
-        <p v-else-if="!plan?.connected">
-          免认证服务读到电量后自动启用。如需个人授权，请先查询并勾选自动更新。
+        <p v-else-if="!plan?.connected && access === 'waiting'">
+          当前校区暂未接入。计划会保留，在获取有效读数前不会发送电量提醒。
         </p>
+        <p v-else-if="!plan?.connected && access === 'personal'">
+          请先查询本寝电量并勾选自动更新，在学校页面完成授权。
+        </p>
+        <p v-else-if="!plan?.connected">读取到有效电量后自动启用。如需授权，查询时请勾选自动更新。</p>
+        <p v-if="plan && !data.user.subscribed && enabled">保存后会恢复所选提醒。</p>
       </div>
       <div class="row">
         <AlarmClock /><b>每日简报</b>
@@ -98,7 +111,7 @@ async function save() {
         </div>
         <p class="muted">{{ email ? '站内消息及 ' + data.user.email : '仅接收站内消息' }}</p>
       </template>
-      <p v-else class="muted">保存后将暂停简报和低电量提醒。</p>
+      <p v-else class="muted">保存会关闭两种提醒。想保留原来的推送时间，可返回首页点「暂停提醒」。</p>
       <p v-if="error" role="alert" class="error">{{ error }}</p>
       <button :disabled="busy" class="primary" type="submit">
         {{ busy ? '正在保存…' : enabled ? '保存提醒计划' : '暂停提醒' }}

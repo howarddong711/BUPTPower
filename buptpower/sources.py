@@ -63,18 +63,32 @@ def private(db, c, req, room, t):
     report = display.approved(db, c, req, t)
     if not report or private_room(report) != room:
         return None
+    return device_result(c, report, t)
+
+
+def device_result(c, report, t):
+    """The host may publish either a running feed or a time-bounded single reading."""
+    room = private_room(report)
+    if not room:
+        return {"state": "unavailable"}
     view = display.present(report, t)
-    if report.ends and t >= report.ends:
-        return {"state": "finished"}
-    if view["state"] not in ("monitoring", "checking"):
+    if view["state"] == "snapshot":
+        if not report.ends or report.samples != 1 or report.next_check is not None:
+            return {"state": "unavailable"}
+    elif view["state"] not in ("monitoring", "checking"):
         return {"state": view["state"]}
     if view["remaining"] is None or not report.samples:
-        return {"state": "pending"}
+        return {"state": "unavailable" if view["state"] == "snapshot" else "pending"}
     if not (t - c.stale_after <= view["observed"] <= t and 0 < view["received"] <= t):
         return {"state": "stale"}
-    return answer(
+    result = answer(
         room, "private", view["remaining"], view["observed"], view["received"], view["next_check"]
     )
+    if view["state"] == "snapshot":
+        if view["received"] < view["observed"] or view["observed"] <= t - c.stale_after:
+            return {"state": "stale"}
+        result.update(single=True, valid_until=min(report.ends, view["observed"] + c.stale_after))
+    return result
 
 
 def pause(db, c, url, t, delay):

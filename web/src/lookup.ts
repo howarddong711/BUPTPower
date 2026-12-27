@@ -15,11 +15,15 @@ export interface QueryInfo {
   public_campuses: string[]
   authorization: boolean
   private_feed: boolean
+  device?: boolean
+  receipt?: boolean
   plan: Plan | null
 }
 export interface Outcome {
   state: string
   room?: Dorm
+  single?: boolean
+  valid_until?: number
   source?: 'private' | 'public' | 'authorized'
   remaining?: number
   observed?: number
@@ -76,8 +80,20 @@ export function defaultFloor(number: string) {
   return match ? Number(match[1]) : 0
 }
 
+export function coverage(info: QueryInfo, campus: string) {
+  if (info.public_campuses.includes(campus)) return 'direct'
+  if (info.authorization) return 'personal'
+  return 'waiting'
+}
+
+export function kwh(value: number) {
+  return value.toFixed(Math.round(value * 1000) % 10 ? 3 : 2)
+}
+
 export const messages: Record<string, string> = {
-  unconnected: '这栋楼暂未接入可用的查电服务。可以先保存提醒计划，接通读数后再开启推送。',
+  unconnected: '这栋楼暂未接入可用的查电服务。可先保存提醒计划，接入有效读数后才会推送。',
+  snapshot: '单次查询已完成，学校登录窗口已关闭。',
+  monitoring: '已接入本人的电量读数。',
   pending: '正在等候电量更新，请稍候。',
   limited: '数据源限制了查询频率，已暂停查电。请稍后再试。',
   room_mismatch: '返回的宿舍与所选房间不一致，已停止查询。',

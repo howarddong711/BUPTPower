@@ -160,3 +160,15 @@ def test_unsubscribe_and_revoke(live):
         )
         assert not meter.claim(db, c, now() + 86400)
     assert not h.get("/api/session").json()["readings"]
+
+
+def test_retry_after_dates_and_seconds_respect_larger_wait():
+    from email.utils import formatdate
+
+    from buptpower.meter import retry_seconds
+
+    t = 1800000000
+    assert retry_seconds(" 128000 ", t) == 128000
+    assert retry_seconds(formatdate(t + 2 * 86400, usegmt=True), t) == 2 * 86400
+    for value in ("", "not a datetime", "60", "-60", formatdate(t - 42, usegmt=True)):
+        assert retry_seconds(value, t) == 86400

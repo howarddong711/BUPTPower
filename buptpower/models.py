@@ -102,6 +102,11 @@ class Authorization(Payload):
     monitor: bool = False
 
 
+class PlanState(Payload):
+    room: Room
+    enabled: bool
+
+
 class Plan(Payload):
     room: Room
     threshold: float = Field(ge=0.1, le=10000, allow_inf_nan=False)

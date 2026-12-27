@@ -235,19 +235,24 @@ function logout() {
     navigate('overview')
   })
 }
+function resumeSite() {
+  if (!document.hidden && mode.value === 'local' && !booting.value) void load()
+}
 onMounted(() => {
+  document.addEventListener('visibilitychange', resumeSite)
   const meter = new URLSearchParams(location.search).get('meter')
   if (meter) flash(meter === 'ready' ? '已授权自动查电' : '授权未完成，请重新操作')
   if (loginFailed.value || meter) history.replaceState(null, '', '/')
   load(true)
   timer = window.setInterval(() => {
-    if (data.value) current.value = data.value.server_time + Math.floor((Date.now() - loadedAt) / 1000)
+    current.value = data.value ? data.value.server_time + Math.floor((Date.now() - loadedAt) / 1000) : Math.floor(Date.now() / 1000)
   }, 15000)
   refreshTimer = window.setInterval(() => {
     if (data.value && !busy.value && !modal.value && !document.hidden) load()
   }, 60000)
 })
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', resumeSite)
   ;[timer, refreshTimer, toastTimer].forEach(clearInterval)
 })
 </script>
@@ -256,7 +261,7 @@ onUnmounted(() => {
   <div v-else-if="fatal" class="loading">
     <TriangleAlert />{{ fatal }}<button class="secondary" @click="load(true)">重试</button>
   </div>
-  <Lookup v-else-if="mode==='local' && queryInfo" :data="data" :query="queryInfo" :enabled="mailEnabled" :domains="loginDomains" @refresh="load()" />
+  <Lookup v-else-if="mode==='local' && queryInfo" :data="data" :query="queryInfo" :enabled="mailEnabled" :domains="loginDomains" :now="current" @refresh="load()" />
   <AuthScreen
     v-else-if="!data?.room"
     :data="data"

@@ -130,3 +130,34 @@ def test_mail_message_envelope(tmp_path, monkeypatch, tls):
     assert steps[-3:] == [tls, "login", "send"]
     with pytest.raises(ValueError):
         delivery.send(replace(c, mode="demo"), "user@example.org", "演示", "演示")
+
+
+def test_alert_mail_headers_and_escaped_alternative(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    c = Settings(
+        tmp_path / "site.sqlite",
+        b"x" * 32,
+        mode="local",
+        origin="https://site.test",
+        smtp_host="smtp.resend.com",
+        sender="BUPTPower <alerts@example.org>",
+    )
+    conn = Mock()
+    conn.__enter__ = Mock(return_value=conn)
+    conn.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(delivery.smtplib, "SMTP_SSL", lambda *a, **kw: conn)
+    delivery.send(
+        c,
+        "sample@example.net",
+        "电量提醒",
+        "剩余 1 度\n隐私 <标注>",
+        mid="<delivery-005@site.test>",
+    )
+    msg = conn.send_message.call_args.args[0]
+    assert msg["Resend-Idempotency-Key"] == "delivery-005"
+    assert "退订" in msg.get_body(preferencelist=("plain",)).get_content()
+    html = msg.get_body(preferencelist=("html",)).get_content()
+    assert "隐私 &lt;标注&gt;" in html and "剩余 1 度" in html and "https://site.test" in html
+    delivery.send(c, "sample@example.net", "登录验证码", "仅本地模拟")
+    assert "Resend-Idempotency-Key" not in conn.send_message.call_args.args[0]

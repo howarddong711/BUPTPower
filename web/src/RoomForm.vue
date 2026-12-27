@@ -13,7 +13,9 @@ const floor = ref<number | ''>(''),
 const floorChosen = ref(false)
 const list = computed(() => buildings[campus.value] || [])
 const actual = computed(() => (building.value === '其他' ? other.value : building.value))
-function reset(dorm?: Dorm) {
+let suppressChange = false
+function reset(dorm?: Dorm, silent = false) {
+  suppressChange = silent
   campus.value = dorm?.campus || '西土城'
   const name = dorm?.building || ''
   building.value = !name || list.value.includes(name) ? name : '其他'
@@ -22,8 +24,9 @@ function reset(dorm?: Dorm) {
   floor.value = dorm?.floor || ''
   floorChosen.value = false
   error.value = ''
+  suppressChange = false
 }
-reset(props.initial)
+reset(props.initial, true)
 function clearBuilding() {
   building.value = ''
   clearRoom()
@@ -41,7 +44,7 @@ watch(
   [campus, building, other, floor, number],
   () => {
     error.value = ''
-    emit('change')
+    if (!suppressChange) emit('change')
   },
   { flush: 'sync' },
 )
@@ -63,7 +66,7 @@ function read(): Dorm | null {
     floor: floor.value,
   }
 }
-defineExpose({ read, reset })
+defineExpose({ read, reset, campus })
 </script>
 <template>
   <fieldset class="room-grid" :disabled="disabled">

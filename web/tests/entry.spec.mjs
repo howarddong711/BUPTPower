@@ -37,7 +37,7 @@ test('landing on different screens and campus change clears incompatible selecti
     await shot(page, 'lookup-' + width)
   }
   await choose(page)
-  await page.getByLabel('校区').selectOption('沙河')
+  await page.getByLabel('校区', { exact: true }).selectOption('沙河')
   await expect(page.getByLabel('宿舍号')).toHaveValue('')
   await page.getByLabel('公寓', { exact: true }).selectOption('S2')
   await page.getByLabel('楼层').selectOption('3')
@@ -88,6 +88,16 @@ test('guest success once, same room after email login, repeated query and two in
   await button(page, '查询电量').click()
   await expect(page.locator('.watts')).toContainText('7.16')
   await shot(page, 'member-result')
+  await expect(page.locator('.home-value')).toHaveText('7.16')
+  await button(page, '暂停提醒').click()
+  await expect(button(page, '恢复提醒')).toBeVisible()
+  await expect(page.getByText('已暂停', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.getByText(/每天 21:45/)).toBeVisible()
+  await expect(page.locator('.home-value')).toHaveText('7.16')
+  await button(page, '恢复提醒').click()
+  await expect(button(page, '暂停提醒')).toBeVisible()
+  await expect(page.getByText(/每天 21:45/)).toBeVisible()
   await button(page, '我的账户').click()
   await button(page, '退出登录').click()
   await expect(page.getByText('访客次数已用完')).toBeVisible()
@@ -108,7 +118,7 @@ test('guest success once, same room after email login, repeated query and two in
 })
 test('a pending plan never unlocks a reading, zero is a successful query', async ({ page }) => {
   await page.goto(site)
-  await page.getByLabel('校区').selectOption('沙河')
+  await page.getByLabel('校区', { exact: true }).selectOption('沙河')
   await page.getByLabel('公寓', { exact: true }).selectOption('A')
   await page.getByLabel('宿舍号').fill('301')
   await button(page, '登录并设置提醒').click()
@@ -260,4 +270,104 @@ test('honor server retry time, keep email selection editable, and withdraw expir
   await expect(button(page, '登录并继续')).toBeDisabled()
   await expect(button(page, '重新发送')).toBeEnabled()
   expect(await page.evaluate(() => sessionStorage.getItem('bp-pending-email'))).toBeNull()
+})
+
+test('campus coverage reflects configuration without sending a query', async ({ page }) => {
+  let lookedUp = false
+  page.on('request', (r) => {
+    if (r.url().endsWith('/api/query')) lookedUp = true
+  })
+  await page.goto(site)
+  await expect(button(page, '查看接入情况')).toContainText('可直接查询')
+  await page.getByLabel('校区', { exact: true }).selectOption('沙河')
+  await expect(button(page, '查看接入情况')).toContainText('暂未接入')
+  await button(page, '查看接入情况').click()
+  const modal = page.getByRole('dialog')
+  await expect(modal).toContainText('西土城')
+  await expect(modal).toContainText('沙河')
+  await expect(modal).toContainText('等待接入')
+  await button(page, '关闭').click()
+  expect(lookedUp).toBe(false)
+})
+test('approved browser waits for a private reading without auto-spending a lookup or sending it to the school', async ({
+  page,
+}) => {
+  const room = { campus: '西土城', building: '学五楼', floor: 3, number: '306' }
+  let state = 'guest',
+    lookups = 0,
+    deviceReads = 0
+  await page.route('**/api/query', (route) => {
+    lookups++
+    return route.abort()
+  })
+  await page.route('**/api/display/request', (route) => {
+    state = 'pending'
+    return route.fulfill({
+      json: { state, ref: 'BTESTOFFLINE', expires: Math.floor(Date.now() / 1000) + 1200 },
+    })
+  })
+  await page.route('**/api/display', (route) =>
+    route.fulfill({ json: { state, ready: state === 'snapshot' } }),
+  )
+  const now = Math.floor(Date.now() / 1000)
+  let reopens = 0
+  const onlyReading = {
+    state: 'ok',
+    room,
+    source: 'private',
+    single: true,
+    remaining: 42.78,
+    observed: now - 25,
+    received: now,
+    next_at: null,
+    valid_until: now + 600,
+  }
+  const session = await (await page.request.get(site + '/api/session')).json()
+  await page.route('**/api/session', (route) => {
+    const body = structuredClone(session)
+    Object.assign(body.query, {
+      private_feed: true,
+      public_campuses: [],
+      device: state !== 'guest',
+      guest_used: deviceReads > 0,
+      receipt: deviceReads > 0,
+    })
+    return route.fulfill({ json: body })
+  })
+  await page.route('**/api/query/device', (route) => {
+    deviceReads++
+    return route.fulfill({ json: onlyReading })
+  })
+  await page.route('**/api/query/device/receipt', (route) => {
+    reopens++
+    return route.fulfill({ json: onlyReading })
+  })
+  await page.setViewportSize({ width: 390, height: 812 })
+  await page.goto(site + '/?device')
+  await button(page, '确认本浏览器').click()
+  await expect(page.getByText('BTESTOFFLINE')).toBeVisible()
+  state = 'login_window'
+  await button(page, '刷新状态').click()
+  await expect(page.getByText(/正在等待住户/)).toBeVisible()
+  state = 'snapshot'
+  await button(page, '刷新状态').click()
+  await expect(page.getByText('电量已就绪')).toBeVisible()
+  await shot(page, 'device-ready')
+  expect(deviceReads).toBe(0)
+  await button(page, '查看本次电量').click()
+  await expect(page.locator('.watts')).toContainText('42.78')
+  await expect(page.getByLabel('宿舍号')).toHaveValue('306')
+  await expect(page.getByText(/单次查询已完成/)).toBeVisible()
+  await expect(button(page, '登录后继续查询')).toBeVisible()
+  await expect(page.getByText(/读数不会发送到邮箱/)).toBeVisible()
+  expect(lookups).toBe(0)
+  expect(deviceReads).toBe(1)
+  await expect(button(page, '查看接入情况')).toContainText('本机专属读数')
+  await shot(page, 'device-result')
+  await page.reload()
+  await page.getByRole('button', { name: /查看上次结果/ }).click()
+  await expect(page.locator('.watts')).toContainText('42.78')
+  expect(deviceReads).toBe(1)
+  expect(lookups).toBe(0)
+  expect(reopens).toBe(1)
 })

@@ -2,6 +2,13 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import {
   Mail,
+  MonitorCheck,
+  Pause,
+  Play,
+  RadioTower,
+  CircleCheckBig,
+  Timer,
+  ChartNoAxesCombined,
   Bell,
   BellRing,
   UserRound,
@@ -25,8 +32,18 @@ import {
   BookOpen,
   Check,
 } from '@lucide/vue'
-import { api, fmt, daily, type Snapshot } from './core'
-import { label, messages, defaultFloor, type Dorm, type QueryInfo, type Outcome } from './lookup'
+import { api, fmt, daily, estimate, type Snapshot } from './core'
+import {
+  buildings,
+  coverage,
+  kwh,
+  label,
+  messages,
+  defaultFloor,
+  type Dorm,
+  type QueryInfo,
+  type Outcome,
+} from './lookup'
 import Campus from './Campus.vue'
 import RoomForm from './RoomForm.vue'
 import EmailLogin from './EmailLogin.vue'
@@ -36,7 +53,13 @@ import Device from './Device.vue'
 import Trend from './Trend.vue'
 import LogTable from './LogTable.vue'
 
-const props = defineProps<{ data: Snapshot | null; query: QueryInfo; enabled: boolean; domains: string[] }>()
+const props = defineProps<{
+  data: Snapshot | null
+  query: QueryInfo
+  enabled: boolean
+  domains: string[]
+  now: number
+}>()
 const emit = defineEmits<{ refresh: [] }>()
 type Panel =
   | 'login'
@@ -48,6 +71,7 @@ type Panel =
   | 'delete'
   | 'device'
   | 'about'
+  | 'coverage'
   | 'revoke'
   | null
 const panel = ref<Panel>(null)
@@ -78,16 +102,69 @@ const status = ref('')
 const unread = computed(() => props.data?.notices.some((x) => !x.seen))
 const active = computed(() => props.data?.user.subscribed && props.query.plan?.connected)
 const plan = computed(() => props.query.plan)
-const current = computed(() => props.data?.server_time || Math.floor(Date.now() / 1000))
-const guestHelp = computed(() => (props.enabled ? '访客可查一次，登录可多次查电。' : '访客可查一次。'))
+const current = computed(() => props.now || Math.floor(Date.now() / 1000))
+const guestHelp = computed(() => {
+  if (result.value?.source === 'private') return '本次电量仅在已确认的浏览器显示。'
+  if (props.query.receipt) return '上次的电量结果仍可查看。'
+  if (props.query.device) return '点「本机查电」查看查询进度。'
+  if (!props.query.public_campuses.length && !props.query.authorization)
+    return props.enabled ? '校区查电待接入，可先设置提醒。' : '选择校区，查看查电服务接入情况。'
+  return props.enabled ? '访客可查一次，登录可多次查电。' : '访客可查一次。'
+})
+const focusedCampus = computed(() => form.value?.campus || home.value?.campus || '西土城')
+const access = computed(() => coverage(props.query, focusedCampus.value))
+const coverageLabels = { direct: '可直接查询', personal: '需个人授权', waiting: '等待接入' }
 const sourceHint = computed(() => {
-  if (props.query.public_campuses.length) return '优先直接查询，需要学校授权时会提示。'
-  if (props.query.authorization) return '根据宿舍的接入情况，可能需要北邮认证。'
-  return props.query.private_feed
-    ? '当前仅限已确认的试用设备，暂未开放全校查电。'
-    : '本站暂未接入电量数据源。'
+  if (access.value === 'direct') return '优先直接查电，需要学校授权时会提示。'
+  if (access.value === 'personal') return '选择宿舍后，在学校页面完成查电授权。'
+  if (props.query.device) return '本机查询与校区查电分开管理。'
+  return focusedCampus.value + '暂未接入全校查电，未查到读数不计次。'
 })
 const historyDays = computed(() => daily(props.data?.readings || [], current.value))
+const lastReading = computed(() => {
+  const row = props.data?.readings.at(-1)
+  if (!props.data?.room || !row || row.source !== 'server' || row.observed > current.value) return
+  return row
+})
+const outdated = computed(
+  () => !lastReading.value || current.value - lastReading.value.observed > (props.data?.stale_after || 0),
+)
+const warning = computed(
+  () =>
+    !!(
+      lastReading.value &&
+      props.data &&
+      !outdated.value &&
+      lastReading.value.remaining <= props.data.user.threshold
+    ),
+)
+const forecast = computed(() => estimate(historyDays.value, lastReading.value?.remaining, outdated.value))
+const showDevice = computed(() => !!props.query.device)
+watch(showDevice, (enabled) => {
+  if (!enabled && result.value?.source === 'private') {
+    clear()
+    form.value?.reset(home.value, true)
+  }
+})
+const changingPlan = ref(false)
+const nextUpdate = computed(() => {
+  const room = props.data?.room
+  if (
+    !room?.automatic ||
+    room.state === 'limited' ||
+    room.state === 'reauth' ||
+    room.state === 'room_mismatch'
+  )
+    return
+  return room.next_due > current.value ? fmt(room.next_due) : '等待更新'
+})
+watch(current, (t) => {
+  if (result.value?.valid_until && result.value.valid_until <= t) {
+    clear()
+    form.value?.reset(home.value, true)
+    result.value = { state: 'finished' }
+  }
+})
 let timer = 0,
   toastTimer = 0,
   sequence = 0,
@@ -169,6 +246,64 @@ watch(
     }
   },
 )
+async function setPlanEnabled() {
+  const p = plan.value
+  if (!props.data || !p || changingPlan.value || pending.value) return
+  if (!p.daily && !p.low_alert) {
+    editPlan()
+    return
+  }
+  changingPlan.value = true
+  const enabled = !props.data.user.subscribed
+  try {
+    const response = await api<{ connected: boolean }>('plan/state', { room: p.room, enabled })
+    saved(
+      !enabled
+        ? '提醒已暂停，已保留原设置'
+        : response.connected
+          ? '已恢复提醒'
+          : '已恢复计划，等待查电服务接入',
+    )
+  } catch (e) {
+    flash((e as Error).message)
+  } finally {
+    changingPlan.value = false
+  }
+}
+async function readDevice() {
+  show(null)
+  if (pending.value) return
+  const replay = spent.value && !!props.query.receipt
+  if (spent.value && !replay) {
+    if (props.enabled) login()
+    return
+  }
+  clear()
+  const seq = ++sequence
+  pending.value = true
+  try {
+    const reply = await api<Outcome>(replay ? 'query/device/receipt' : 'query/device', {})
+    if (seq !== sequence) return
+    if (reply.room) form.value?.reset(reply.room, true)
+    selected.value = reply.room
+    result.value = reply
+    if (reply.single || replay) emit('refresh')
+    if (!props.data && ['ok', 'login_required'].includes(reply.state)) used.value = true
+    await nextTick()
+    receipt.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  } catch (e) {
+    if (seq === sequence) error.value = (e as Error).message
+  } finally {
+    if (seq === sequence) pending.value = false
+  }
+}
+function refreshDevice(removed: boolean) {
+  if (removed && result.value?.source === 'private') {
+    clear()
+    form.value?.reset(home.value, true)
+  }
+  emit('refresh')
+}
 async function lookup(retry = 0) {
   if (pending.value) return
   if (spent.value) {
@@ -187,7 +322,7 @@ async function lookup(retry = 0) {
     result.value = value
     if (value.state === 'ok' || value.state === 'login_required') {
       if (!props.data) used.value = true
-      if (props.data) emit('refresh')
+      if (props.data || value.single) emit('refresh')
     }
     if (['pending', 'selecting', 'checking'].includes(value.state) && retry < 4) {
       timer = window.setTimeout(() => lookup(retry + 1), 4000)
@@ -268,7 +403,7 @@ onMounted(async () => {
   pending.value = true
   try {
     const value = await api<Outcome>('query/result', {})
-    if (value.room) form.value?.reset(value.room)
+    if (value.room) form.value?.reset(value.room, true)
     selected.value = value.room
     result.value = value
     if (!props.data && ['ok', 'login_required'].includes(value.state)) used.value = true
@@ -291,6 +426,16 @@ onUnmounted(() => {
         <img src="/logo.svg" alt="" />BUPT<span>Power</span>
       </button>
       <div class="tools">
+        <button
+          v-if="showDevice"
+          class="icon device-link"
+          type="button"
+          aria-label="本机查电"
+          title="本机查电"
+          @click="show('device')"
+        >
+          <MonitorCheck :size="19" />
+        </button>
         <template v-if="data">
           <button class="icon bell" aria-label="站内消息" @click="showNotices">
             <Bell :size="20" /><i v-if="unread" class="badge" />
@@ -308,9 +453,21 @@ onUnmounted(() => {
     </div>
   </header>
   <main class="lookup-wrap page">
-    <section class="hero intro">
+    <section class="hero intro" :class="{ personal: lastReading && data?.room }">
       <Campus />
-      <div class="intro-copy">
+      <div v-if="lastReading && data?.room" class="intro-copy home-overview">
+        <span class="eyebrow"><MapPin :size="16" />{{ label(data.room) }}</span>
+        <h1>
+          <span>{{ outdated ? '上次读数' : '剩余电量' }}</span>
+          <b class="home-value">{{ kwh(lastReading.remaining) }}</b> 度
+        </h1>
+        <div class="meter-stamp">
+          <b v-if="outdated" class="dim">已过期</b>
+          <b v-else-if="warning">电量偏低</b>
+          <Clock3 :size="14" /> {{ fmt(lastReading.observed) }} 更新
+        </div>
+      </div>
+      <div v-else class="intro-copy">
         <span class="eyebrow"><Zap :size="16" fill="currentColor" />北京邮电大学</span>
         <h1>宿舍电量查询</h1>
         <p>{{ data ? '选择宿舍，查看剩余电量和更新时间。' : guestHelp }}</p>
@@ -328,6 +485,40 @@ onUnmounted(() => {
           </button>
           <span v-else class="tag"><Check :size="14" />已登录</span>
         </header>
+        <button
+          type="button"
+          class="source-check"
+          :class="result?.source === 'private' ? 'direct' : access"
+          @click="show('coverage')"
+          aria-label="查看接入情况"
+        >
+          <i></i><b>{{ focusedCampus }}</b
+          ><span>{{
+            result?.source === 'private'
+              ? '本机专属读数'
+              : access === 'waiting'
+                ? '暂未接入'
+                : coverageLabels[access]
+          }}</span>
+          <span class="all-campuses">接入情况<ChevronRight :size="14" /></span>
+        </button>
+        <button
+          class="my-device"
+          type="button"
+          v-if="showDevice && spent && query.receipt && result?.source !== 'private'"
+          :disabled="pending"
+          @click="readDevice"
+        >
+          <History :size="16" />查看上次结果<span>不重复查电</span><ChevronRight :size="15" />
+        </button>
+        <button
+          class="my-device"
+          type="button"
+          v-if="showDevice && !spent && result?.source !== 'private'"
+          @click="show('device')"
+        >
+          <MonitorCheck :size="16" />本机查电<span>查看状态和结果</span><ChevronRight :size="15" />
+        </button>
         <form @submit.prevent="lookup()">
           <RoomForm ref="form" :initial="home" :disabled="pending" @change="clear" />
           <button
@@ -360,15 +551,17 @@ onUnmounted(() => {
             <div class="balance">
               <span><BatteryCharging :size="20" />剩余电量</span>
               <div class="watts">
-                <b>{{
-                  result.remaining?.toFixed(Math.round((result.remaining || 0) * 1000) % 10 ? 3 : 2)
-                }}</b>
+                <b>{{ result.remaining !== undefined ? kwh(result.remaining) : '—' }}</b>
                 度
               </div>
             </div>
             <p>{{ label(result.room) }}</p>
             <p><Clock3 :size="14" />电表更新于 {{ fmt(result.observed, 'full') }}</p>
-            <p v-if="result.source === 'private'">仅此设备可见，读数不会发送到邮箱。</p>
+            <p v-if="result.single" class="once">
+              <CircleCheckBig :size="14" />单次查询已完成，未开启定时查电。
+            </p>
+            <p v-if="result.source === 'private'">读数不会发送到邮箱或存入账号。</p>
+            <p v-if="result.single && result.valid_until">本浏览器可查看至 {{ fmt(result.valid_until) }}。</p>
             <p v-if="result.next_at && result.next_at > current">下次最早更新 {{ fmt(result.next_at) }}</p>
             <button
               v-if="data && !plan && result.source !== 'private'"
@@ -401,6 +594,14 @@ onUnmounted(() => {
               </button>
             </template>
             <p v-if="!data && !spent">未扣除访客次数。</p>
+            <button
+              v-if="result.state === 'unconnected' && enabled && !plan && !home"
+              type="button"
+              class="text-button"
+              @click="editPlan"
+            >
+              保存这间宿舍的提醒计划 <ChevronRight :size="15" />
+            </button>
           </div>
           <p role="alert" v-if="error" class="error">{{ error }}</p>
           <p class="hint" v-if="!result && !error"><ShieldCheck :size="15" />{{ sourceHint }}</p>
@@ -449,9 +650,28 @@ onUnmounted(() => {
           <p v-else-if="plan && !plan.connected && data?.user.subscribed" class="muted">
             已保存设置，接通自动读数后才会推送。
           </p>
-          <button v-if="data" type="button" class="secondary" @click="editPlan">
-            <SlidersHorizontal :size="16" />提醒设置
-          </button>
+          <div v-if="data && plan" class="plan-channel">
+            <Mail v-if="data.user.email_on" :size="15" /><Bell v-else :size="15" />
+            {{ data.user.email_on ? '站内消息和邮件' : '仅站内消息' }}
+          </div>
+          <div v-if="data" class="plan-buttons">
+            <button type="button" class="secondary" @click="editPlan" :disabled="changingPlan">
+              <SlidersHorizontal :size="16" />提醒设置
+            </button>
+            <button
+              v-if="plan && (plan.low_alert || plan.daily)"
+              type="button"
+              class="secondary switch-plan"
+              @click="setPlanEnabled"
+              :disabled="changingPlan || pending"
+            >
+              <LoaderCircle v-if="changingPlan" :size="16" class="spin" /><Pause
+                v-else-if="data.user.subscribed"
+                :size="15"
+              /><Play v-else :size="15" />
+              {{ data.user.subscribed ? '暂停提醒' : '恢复提醒' }}
+            </button>
+          </div>
           <button v-else-if="enabled" type="button" class="secondary" @click="login(true)">
             <BellRing :size="16" />登录并设置提醒
           </button>
@@ -470,6 +690,37 @@ onUnmounted(() => {
         </button>
       </div>
       <p class="muted">{{ label(data.room) }} · {{ data.room.subscribers }} 人订阅</p>
+      <div v-if="lastReading" class="metric-strip">
+        <div>
+          <ChartNoAxesCombined :size="17" />近 7 天日均用电<b>{{
+            forecast.average !== null ? forecast.average.toFixed(2) + ' 度' : '数据积累中'
+          }}</b>
+        </div>
+        <div>
+          <Timer :size="17" />预计可用<b>{{
+            forecast.left !== null
+              ? forecast.left < 1
+                ? '不足 1 天'
+                : forecast.left.toFixed(1) + ' 天'
+              : outdated
+                ? '读数已过期'
+                : '暂无法估算'
+          }}</b>
+        </div>
+        <div>
+          <RefreshCw :size="16" />下次自动更新<b>{{
+            nextUpdate ||
+            (data.room.state === 'limited'
+              ? '更新受限'
+              : data.room.state === 'reauth'
+                ? '需重新授权'
+                : '未安排')
+          }}</b>
+        </div>
+      </div>
+      <p v-if="lastReading && forecast.average !== null" class="muted estimate-help">
+        按近 7 天有足够读数的日期估算。充值、长时间断线等区间不计入。
+      </p>
       <p v-if="data.room.issue" class="error">{{ data.room.issue }}</p>
       <button
         v-if="data.room.state === 'limited' && data.room.authorized"
@@ -499,11 +750,50 @@ onUnmounted(() => {
     :room="planAddress"
     :plan="plan"
     :private-only="result?.source === 'private'"
+    :access="coverage(query, planAddress.campus)"
     @saved="saved"
     @close="show(null)"
   />
-  <Device v-if="panel === 'device'" @close="show(null)" />
+  <Device
+    v-if="panel === 'device'"
+    :spent="spent"
+    :receipt="!!query.receipt"
+    :login-enabled="enabled"
+    @read="readDevice"
+    @refresh="refreshDevice"
+    @login="login()"
+    @close="show(null)"
+  />
+  <Dialog v-if="panel === 'coverage'" title="校区接入情况" @close="show(null)">
+    <div class="campus-row" v-for="(_, camp) in buildings" :key="camp">
+      <div class="campus-line">
+        <RadioTower :size="17" /><b>{{ camp }}</b
+        ><span class="tag" :class="{ inactive: coverage(query, camp) === 'waiting' }">{{
+          coverageLabels[coverage(query, camp)]
+        }}</span>
+      </div>
+      <p>
+        {{
+          coverage(query, camp) === 'direct'
+            ? '可先选宿舍查询。部分楼栋可能需要额外授权。'
+            : coverage(query, camp) === 'personal'
+              ? '请选择宿舍，再按提示在校方完成查电授权。'
+              : '校区查电服务尚未接通。接入前不发送电量提醒。'
+        }}
+      </p>
+    </div>
+    <p class="muted">
+      楼栋列表用于填写地址。查询失败不消耗访客次数。邮箱登录用于管理账号和提醒，学校查电权限单独确认。
+    </p>
+    <p v-if="showDevice" class="muted">本机查电单独授权，仅限已确认的宿舍与浏览器。</p>
+    <button v-if="showDevice" type="button" class="secondary" @click="show('device')">
+      <MonitorCheck :size="17" />本机查电
+    </button>
+  </Dialog>
   <Dialog v-if="panel === 'about'" title="使用说明" @close="show(null)">
+    <button type="button" class="secondary" @click="show('coverage')">
+      <RadioTower :size="17" />校区接入情况
+    </button>
     <p>选择校区、公寓、楼层，填写宿舍号后查询。楼栋列表用于选择地址，实际覆盖取决于可用的查电服务。</p>
     <p>
       访客在同一浏览器可成功查询一次，未查到读数不计次。本站通过浏览器 Cookie 记录次数。登录 BUPTPower
@@ -879,6 +1169,191 @@ footer a:hover {
   padding: 12px 0;
   border-bottom: 1px solid var(--border);
 }
+
+.source-check {
+  width: 100%;
+  justify-content: flex-start;
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin: -7px 0 20px;
+  color: #425476;
+  font-size: 13px;
+  background: #f3f7fe;
+}
+.source-check:hover {
+  background: #eef4ff;
+}
+.source-check i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2673ee;
+  box-shadow: 0 0 0 3px #dae8ff;
+  margin-right: 3px;
+}
+.source-check.waiting i {
+  background: #c78329;
+  box-shadow: 0 0 0 3px #faecd9;
+}
+.source-check.direct i {
+  background: #0c9d79;
+  box-shadow: 0 0 0 3px #d2efe8;
+}
+.source-check b {
+  color: #253957;
+}
+.all-campuses {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--blue);
+  gap: 1px;
+}
+.campus-row {
+  background: #f5f8fd;
+  padding: 16px;
+  border-radius: 12px;
+}
+.campus-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.campus-line svg,
+.device-link {
+  color: var(--blue);
+}
+.campus-line .tag {
+  margin-left: auto;
+  background: #e0ebff;
+}
+.campus-line .tag.inactive {
+  background: #e9edf4;
+}
+.campus-row p {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.device-link {
+  background: #f0f5ff;
+}
+.my-device {
+  width: 100%;
+  margin: 0 0 17px;
+  justify-content: flex-start;
+  color: #1c58cd;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0 4px;
+}
+.my-device span {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+}
+.plan-buttons {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+.plan-buttons button {
+  flex: 1;
+  padding: 10px 6px;
+}
+.plan-buttons .switch-plan {
+  border-color: #dce4ef;
+  color: #4e6283;
+}
+.plan-channel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.reading .once {
+  color: var(--green);
+}
+.home-overview {
+  max-width: 53%;
+  min-width: 0;
+}
+.home-overview .eyebrow {
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+.home-overview h1 {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.home-overview h1 span {
+  margin-right: 10px;
+}
+.home-value {
+  font-size: 44px;
+  letter-spacing: -1px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.28;
+}
+.meter-stamp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: #f2f7ff;
+}
+.meter-stamp b {
+  font-size: 12px;
+  font-weight: 600;
+  color: #8a4a14;
+  background: #ffebbd;
+  padding: 3px 9px;
+  border-radius: 8px;
+  margin-right: 4px;
+}
+.meter-stamp .dim {
+  background: #fff2dc;
+  color: #844f17;
+}
+.metric-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: white;
+  padding: 20px 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+.metric-strip div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 0 24px;
+}
+.metric-strip div + div {
+  border-left: 1px solid var(--border);
+}
+.metric-strip svg {
+  color: var(--blue);
+}
+.metric-strip b {
+  width: 100%;
+  font-size: 18px;
+  color: #19355f;
+  letter-spacing: -0.25px;
+  overflow-wrap: anywhere;
+}
+.estimate-help {
+  font-size: 12px;
+}
 @media (max-width: 860px) {
   .lookup-grid > .panel {
     padding: 24px;
@@ -901,6 +1376,46 @@ footer a:hover {
   }
 }
 @media (max-width: 720px) {
+  .source-check {
+    margin: -1px 0 15px;
+    font-size: 12px;
+    padding: 8px 10px;
+  }
+  .intro.personal :deep(.campus) {
+    opacity: 0.55;
+    right: -12%;
+  }
+  .home-overview {
+    max-width: 80%;
+  }
+  .intro .home-overview h1 {
+    font-size: 15px;
+    margin: 8px 0;
+  }
+  .home-value {
+    font-size: 32px;
+  }
+  .meter-stamp {
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .metric-strip {
+    padding: 5px 14px;
+    display: block;
+  }
+  .metric-strip div {
+    padding: 13px 0;
+  }
+  .metric-strip div + div {
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+  .metric-strip b {
+    margin-left: auto;
+    width: auto;
+    font-size: 15px;
+  }
+
   .lookup-grid {
     grid-template-columns: minmax(0, 1fr);
     margin-top: 16px;
@@ -1008,6 +1523,16 @@ footer a:hover {
   }
   .top-line {
     gap: 4px;
+  }
+  .source-check {
+    padding: 8px;
+    gap: 5px;
+  }
+  .home-overview h1 span {
+    display: block;
+  }
+  .home-overview {
+    max-width: 88%;
   }
   .tools {
     gap: 3px;

@@ -360,3 +360,75 @@ def test_oauth_expiry_and_cross_session_revocation(site, monkeypatch):
     assert query(a)["state"] == "authorization_required"
     with connect(c) as db:
         assert not db.execute("select 1 from meter_grants").fetchone()
+
+
+def test_pause_and_resume_does_not_change_roommates_or_schedule(site, monkeypatch):
+    c = public(site)
+    t = now()
+    calls = []
+
+    def public_read(*args, **kwargs):
+        calls.append(1)
+        return dict(ROOM, remaining=4.75, observed=t - 60)
+
+    monkeypatch.setattr(meter, "request", public_read)
+    a, b = client(c, "first@bupt.cn"), client(c, "second@163.com")
+    assert query(a)["remaining"] == 4.75
+    for h in a, b:
+        assert h.post("/api/plan", json=dict(PLAN, daily="17:27", threshold=6.8)).is_success
+    url = "/api/plan/state"
+    assert client(c).post(url, json={"room": ROOM, "enabled": False}).status_code == 401
+    assert a.post(url, json={"room": dict(ROOM, number="302"), "enabled": False}).status_code == 409
+    for _ in range(2):
+        assert a.post(url, json={"room": ROOM, "enabled": False}).json()["next_at"] is None
+    first = session(a)
+    assert not first["user"]["subscribed"] and first["user"]["email_on"]
+    assert first["user"]["threshold"] == 6.8 and first["query"]["plan"]["daily"] == "17:27"
+    assert first["query"]["plan"]["low_alert"] and first["room"]["subscribers"] == 1
+    assert session(b)["user"]["subscribed"] and session(b)["query"]["plan"]["next_at"]
+    with connect(c) as db:
+        assert db.execute("SELECT address FROM outbox").fetchall()[0][0] == "second@163.com"
+        assert db.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 1
+    for _ in range(2):
+        assert a.post(url, json={"room": ROOM, "enabled": True}).json()["next_at"] > t
+    assert session(a)["room"]["subscribers"] == 2
+    assert len(session(a)["notices"]) == 1
+    assert len(calls) == 1
+
+
+def test_pause_pending_plan_blocks_activation(site, monkeypatch):
+    h = client(site, "user@qq.com")
+    assert h.post("/api/plan", json=PLAN).is_success
+    url = "/api/plan/state"
+    assert h.post(url, json={"room": ROOM, "enabled": False}).is_success
+    requested = []
+
+    def fixture(*a, **kw):
+        requested.append(1)
+        return dict(ROOM, remaining=45, observed=now() - 30)
+
+    monkeypatch.setattr(meter, "request", fixture)
+    c = public(site)
+    plans.pending(c, now())
+    assert not requested
+    assert h.post(url, json={"room": ROOM, "enabled": True}).is_success
+    plans.pending(c, now())
+    assert len(requested) == 1 and session(h)["room"]["number"] == "301"
+    assert h.post("/api/plan/remove", json={}).is_success
+    assert h.post(url, json={"room": ROOM, "enabled": True}).status_code == 409
+
+
+def test_prevent_delayed_low_alert_when_reading_expires(site, monkeypatch):
+    c = public(site)
+    t = now()
+    h = client(c, "user@bupt.cn")
+    monkeypatch.setattr(
+        meter, "request", lambda *a, **kw: dict(ROOM, remaining=0, observed=t - c.stale_after + 240)
+    )
+    assert query(h)["remaining"] == 0
+    assert h.post("/api/plan", json=PLAN).is_success
+    sent = []
+    assert delivery.deliver_one(c, t + 300, lambda *args: sent.append(args))
+    assert not sent
+    with connect(c) as db:
+        assert not db.execute("SELECT 1 FROM outbox").fetchone()

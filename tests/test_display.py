@@ -98,3 +98,92 @@ def test_private_readonly_room(tmp_path, monkeypatch):
     assert a.get(url).json() == guest
     with connect(c, True) as db, pytest.raises(Problem):
         display.approve(db, c, b.get(url).json()["ref"], t + 1850)
+
+
+def test_single_result_scoped_to_approved_device_and_quota(tmp_path, monkeypatch):
+    from buptpower import meter
+
+    c = Settings(
+        tmp_path / "web.db",
+        b"k" * 32,
+        mode="local",
+        origin="https://web.test",
+        public_meter="https://unused.test/meter",
+    )
+    target = tmp_path / "private" / "reading.json"
+    target.parent.mkdir()
+    monkeypatch.setattr(display, "FEED", target)
+    monkeypatch.setattr(
+        meter, "request", lambda *a, **kw: pytest.fail("private lookup must not call provider")
+    )
+    app = create(c, worker=False)
+    a, b = [TestClient(app, base_url=c.origin, headers={"Origin": c.origin}) for _ in range(2)]
+    t = now()
+    report = dict(
+        room=["西土城", "学五楼", "3楼", "5-301"],
+        state="snapshot",
+        heartbeat=t,
+        received=t,
+        latest=[t - 6, "5.234"],
+        next_check=None,
+        ends=t + 1800,
+        samples=1,
+    )
+
+    def publish(**kwargs):
+        target.write_text(json.dumps({**report, **kwargs}))
+
+    publish()
+    endpoint = "/api/query/device"
+    for h in (a, b):
+        info = h.get("/api/session").json()
+        assert not info["query"].get("device")
+        assert h.post(endpoint, json={}).json() == {"state": "unavailable"}
+    ref = a.post("/api/display/request", json={}).json()["ref"]
+    assert "room" not in a.get("/api/display").json()
+    assert a.post(endpoint, json={}).json() == {"state": "unavailable"}
+    with connect(c, True) as db:
+        display.approve(db, c, ref, t)
+    assert a.get("/api/session").json()["query"]["device"]
+    assert b.post(endpoint, json={}).json() == {"state": "unavailable"}
+    for state, fields in [
+        ("finished", dict(ends=t - 1)),
+        ("stale", dict(latest=[t - c.stale_after - 60, "5.234"])),
+        ("stale", dict(latest=[t - c.stale_after, "5.234"])),
+        ("stale", dict(received=t - 10)),
+        ("unavailable", dict(room=["西土城", "学五楼", "3楼", "5-302"])),
+        ("unavailable", dict(samples=0)),
+        ("unavailable", dict(ends=None)),
+        ("unavailable", dict(next_check=t + 1000)),
+        ("unavailable", dict(latest=[t + 600, 1])),
+        ("login_timeout", dict(state="login_timeout")),
+        ("login_window", dict(state="login_window")),
+        ("unavailable", dict(latest=None)),
+    ]:
+        publish(**fields)
+        assert a.post(endpoint, json={}).json() == {"state": state}
+        assert not a.get("/api/display").json().get("ready")
+        assert not a.get("/api/session").json()["query"]["guest_used"]
+    publish()
+    view = a.get("/api/display").json()
+    assert view["ready"] and "room" not in view and "remaining" not in view
+    assert not a.get("/api/session").json()["query"]["guest_used"]
+    result = a.post(endpoint, json={}).json()
+    assert result["source"] == "private" and result["single"] and result["next_at"] is None
+    assert result["room"]["number"] == "301" and result["remaining"] == 5.234
+    assert a.post("/api/query", json=result["room"]).json() == {"state": "login_required"}
+    assert a.post(endpoint, json={}).json() == {"state": "login_required"}
+    reopen = endpoint + "/receipt"
+    assert a.get("/api/session").json()["query"]["receipt"]
+    assert b.post(reopen, json={}).json() == {"state": "finished"}
+    assert a.post(reopen, json={}).json() == result
+    publish(latest=[t - 4, "4.912"])
+    assert "receipt" not in a.get("/api/session").json()["query"]
+    assert a.post(reopen, json={}).json() == {"state": "finished"}
+    publish()
+    assert a.post("/api/display/forget", json={}).is_success
+    assert a.post(reopen, json={}).json() == {"state": "finished"}
+    assert not b.get("/api/session").json()["query"]["guest_used"]
+    with connect(c) as db:
+        for k in ("users", "plans", "readings", "rooms", "notices", "outbox"):
+            assert not db.execute("SELECT 1 FROM " + k).fetchone()

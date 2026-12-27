@@ -1,3 +1,3 @@
 """BUPTPower, one reading per dorm, independent subscriptions."""
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"

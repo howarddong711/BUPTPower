@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode
 
 import httpx
@@ -34,6 +35,20 @@ def cipher(c, uid, rid):
     return Fernet(base64.urlsafe_b64encode(key))
 
 
+def retry_seconds(raw, t):
+    """Honor both standard Retry-After forms. A missing value never shortens the pause."""
+    value = raw.strip()
+    if value.isascii() and value.isdecimal() and len(value) <= 12:
+        return max(86400, int(value))
+    try:
+        deadline = parsedate_to_datetime(value)
+        if deadline.tzinfo is not None:
+            return max(86400, int(deadline.timestamp()) - t)
+    except (ValueError, OverflowError, TypeError, OSError):
+        pass
+    return 86400
+
+
 def request(url, **kwargs):
     with (
         httpx.Client(follow_redirects=False, timeout=8, trust_env=False) as client,
@@ -41,8 +56,7 @@ def request(url, **kwargs):
     ):
         if r.status_code == 429:
             retry = r.headers.get("retry-after", "")
-            wait = int(retry) if retry.isdecimal() and len(retry) <= 9 else 0
-            raise Failure("limited", max(86400, wait))
+            raise Failure("limited", retry_seconds(retry, now()))
         if r.status_code in (400, 401, 403):
             raise Failure("reauth")
         if r.status_code != 200:
