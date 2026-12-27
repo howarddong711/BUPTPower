@@ -39,7 +39,17 @@ import LogTable from './LogTable.vue'
 const props = defineProps<{ data: Snapshot | null; query: QueryInfo; enabled: boolean; domains: string[] }>()
 const emit = defineEmits<{ refresh: [] }>()
 type Panel =
-  'login' | 'plan' | 'account' | 'notices' | 'remove' | 'delete' | 'device' | 'about' | 'revoke' | null
+  | 'login'
+  | 'plan'
+  | 'account'
+  | 'notices'
+  | 'remove'
+  | 'others'
+  | 'delete'
+  | 'device'
+  | 'about'
+  | 'revoke'
+  | null
 const panel = ref<Panel>(null)
 const form = ref<InstanceType<typeof RoomForm>>()
 const selected = ref<Dorm>()
@@ -139,7 +149,7 @@ watch(
   },
 )
 watch(
-  () => props.data?.user.email,
+  () => props.data?.user.login_email || props.data?.user.email,
   async (email, previous) => {
     show(null)
     records.value = false
@@ -201,6 +211,18 @@ async function authorize() {
     location.assign(url)
   } catch (e) {
     error.value = (e as Error).message
+    pending.value = false
+  }
+}
+async function signOutOthers() {
+  if (pending.value) return
+  pending.value = true
+  try {
+    await api('auth/logout-others', {})
+    saved('已退出其他登录会话')
+  } catch (e) {
+    dialogError.value = (e as Error).message
+  } finally {
     pending.value = false
   }
 }
@@ -435,7 +457,7 @@ onUnmounted(() => {
           </button>
           <p class="muted" v-else>邮件服务尚未开放</p>
           <small v-if="enabled && !plan">{{
-            data ? '支持站内消息和邮件推送' : '使用北邮邮箱登录本站'
+            data ? '支持站内消息和邮件推送' : '首次验证邮箱后自动注册'
           }}</small>
         </div>
       </section>
@@ -513,21 +535,38 @@ onUnmounted(() => {
       </article>
       <p v-if="dialogError" class="error">{{ dialogError }}</p>
     </Dialog>
+    <Dialog v-if="panel === 'others'" title="退出其他设备" @close="show('account')">
+      <p>其他浏览器将需要重新验证邮箱。当前登录、查电授权和提醒计划会保留。</p>
+      <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>
+      <button class="primary" @click="signOutOthers" :disabled="pending">确认退出其他设备</button>
+      <button class="secondary" @click="show('account')" :disabled="pending">取消</button>
+    </Dialog>
     <Dialog v-if="panel === 'account'" title="我的账户" @close="show(null)">
       <div class="profile">
         <span class="avatar"><UserRound :size="18" /></span>
         <div class="identity">
-          <b>{{ data.user.email }}</b>
+          <b>{{ data.user.login_email || 'BUPTPower 账号' }}</b>
+          <p class="muted" v-if="data.user.session_until">
+            本次登录有效至 {{ fmt(data.user.session_until, 'date') }}
+          </p>
           <p v-if="home">{{ label(home) }}</p>
         </div>
       </div>
+      <p v-if="data.user.email && data.user.login_email !== data.user.email" class="muted identity">
+        提醒收件邮箱 {{ data.user.email }}
+      </p>
+      <button v-if="(data.user.sessions || 0) > 1" class="option" @click="show('others')">
+        <LogOut :size="18" /><span
+          >退出其他设备<small>另有 {{ (data.user.sessions || 1) - 1 }} 个登录会话</small></span
+        ><ChevronRight :size="15" />
+      </button>
       <button v-if="home" class="option" @click="editPlan">
         <BellRing :size="18" />提醒设置<ChevronRight :size="15" />
       </button>
       <button v-if="data.room?.authorized" class="option" @click="show('revoke')">停止查电授权</button>
       <button v-if="home" class="option" @click="show('remove')">解除宿舍绑定和提醒</button>
       <button class="option" @click="manage('auth/logout')" :disabled="pending">
-        <LogOut :size="18" />退出登录
+        <LogOut :size="18" /><span>退出登录</span>
       </button>
       <button class="text-button danger" @click="show('delete')">删除账号</button>
       <p v-if="dialogError" class="error">{{ dialogError }}</p>

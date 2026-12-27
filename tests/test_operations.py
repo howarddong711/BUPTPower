@@ -105,12 +105,28 @@ def test_mail_message_envelope(tmp_path, monkeypatch, tls):
         def send_message(self, m):
             steps.append("send")
             assert m["To"] == "user@example.org"
-            assert "电量测试" in m.get_content()
+            assert m["Date"] and m["Message-ID"]
+            if m.is_multipart():
+                assert m.get_content_type() == "multipart/alternative"
+                assert "012345" not in m["Subject"]
+                for part in ("plain", "html"):
+                    body = m.get_body(preferencelist=(part,)).get_content()
+                    assert "012345" in body and "退订" not in body
+            else:
+                assert "电量测试" in m.get_content()
             assert "BUPTPower" in m["Subject"]
 
     for key in ["SMTP_SSL", "SMTP"]:
         monkeypatch.setattr(delivery.smtplib, key, Fake)
     delivery.send(c, "user@example.org", "电量提醒", "电量测试")
+    assert steps[-3:] == [tls, "login", "send"]
+    delivery.send(
+        c,
+        "user@example.org",
+        "登录验证码",
+        "验证码 012345",
+        html=delivery.login_html(c, "012345", 10),
+    )
     assert steps[-3:] == [tls, "login", "send"]
     with pytest.raises(ValueError):
         delivery.send(replace(c, mode="demo"), "user@example.org", "演示", "演示")

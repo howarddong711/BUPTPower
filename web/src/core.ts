@@ -16,6 +16,9 @@ export interface Account {
   subscribed: boolean
   email_on: boolean
   email: string | null
+  login_email?: string | null
+  sessions?: number
+  session_until?: number
   threshold: number
   joined: number | null
   expires: number | null
@@ -58,6 +61,13 @@ export type Page = 'overview' | 'records' | 'preferences'
 export type Modal =
   'demo' | 'account' | 'notices' | 'entry' | 'source' | 'email' | 'about' | 'leave' | 'explain' | null
 export type Action = 'switch' | 'reset' | 'stale' | 'low' | 'recover'
+export class ApiError extends Error {
+  retryAfter: number
+  constructor(message: string, retryAfter: number) {
+    super(message)
+    this.retryAfter = retryAfter
+  }
+}
 export async function api<T = unknown>(path: string, data?: unknown): Promise<T> {
   const r = await fetch(
     '/api/' + path,
@@ -71,7 +81,11 @@ export async function api<T = unknown>(path: string, data?: unknown): Promise<T>
         },
   )
   const result = await r.json().catch(() => null)
-  if (!r.ok || result === null) throw new Error(result?.detail || '暂时无法连接服务，请稍后再试。')
+  if (!r.ok || result === null)
+    throw new ApiError(
+      result?.detail || '暂时无法连接服务，请稍后再试。',
+      Number(r.headers.get('Retry-After')) || 0,
+    )
   return result
 }
 

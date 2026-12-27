@@ -49,10 +49,13 @@ def create(c: Settings, worker=True):
 
     @app.exception_handler(Problem)
     async def on_error(req, exc):
-        return JSONResponse({"detail": exc.message}, status_code=exc.status)
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else {}
+        return JSONResponse({"detail": exc.message}, status_code=exc.status, headers=headers)
 
     @app.exception_handler(RequestValidationError)
     async def bad_input(req, exc):
+        if req.url.path.startswith("/api/auth/email/"):
+            return JSONResponse({"detail": "请检查邮箱地址和验证码格式。"}, status_code=422)
         return JSONResponse({"detail": "输入格式不正确，请检查数值和必填项。"}, status_code=422)
 
     @app.middleware("http")
@@ -150,6 +153,17 @@ def create(c: Settings, worker=True):
             )
             if c.mode == "local":
                 result["query"] = query.context(db, c, req, res, u, t)
+                if u:
+                    account = db.execute(
+                        """SELECT address, (SELECT COUNT(*) FROM sessions WHERE user=? AND expires>?) AS devices
+                           FROM email_accounts WHERE user=?""",
+                        (u["id"], t, u["id"]),
+                    ).fetchone()
+                    result["user"].update(
+                        login_email=account["address"] if account else None,
+                        sessions=account["devices"] if account else 1,
+                        session_until=u["session_until"],
+                    )
             return result
 
     @app.post("/api/auth/demo")
@@ -206,6 +220,21 @@ def create(c: Settings, worker=True):
                 "DELETE FROM lookup_flows WHERE owner=?", (digest(c, "lookup-session", raw(req)),)
             )
         res.delete_cookie(cookie, secure=c.secure, httponly=True)
+        return {"ok": True}
+
+    @app.post("/api/auth/logout-others")
+    def logout_others(req: Request):
+        only("local")
+        with connect(c, True) as db:
+            uid = me(db, req, now())["id"]
+            db.execute(
+                "DELETE FROM sessions WHERE user=? AND hash<>?",
+                (uid, digest(c, "session", raw(req))),
+            )
+            db.execute(
+                "DELETE FROM lookup_flows WHERE user=? AND owner<>?",
+                (uid, digest(c, "lookup-session", raw(req))),
+            )
         return {"ok": True}
 
     @app.post("/api/binding")

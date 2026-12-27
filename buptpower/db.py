@@ -12,7 +12,8 @@ from .config import Settings
 
 
 class Problem(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, *, retry_after: int | None = None):
+        self.retry_after = retry_after
         self.status = status
         self.message = message
         super().__init__(message)
@@ -56,6 +57,12 @@ def init(c: Settings):
         db.execute("INSERT OR IGNORE INTO meta VALUES('instance',?)", (stamp,))
         if db.execute("SELECT value FROM meta WHERE key='instance'").fetchone()[0] != stamp:
             raise RuntimeError("数据目录与模式或密钥不匹配，请恢复原来的 server.key 或 BP_SECRET")
+        if "address" not in {
+            row["name"] for row in db.execute("PRAGMA table_info(email_accounts)")
+        }:
+            # Do not infer login identity from an old notification address.
+            # A successful verification will fill this field for existing users.
+            db.execute("ALTER TABLE email_accounts ADD COLUMN address TEXT")
 
 
 def rate(c: Settings, key: str, maximum: int, window: int):
@@ -67,8 +74,9 @@ def rate(c: Settings, key: str, maximum: int, window: int):
           ON CONFLICT(key) DO UPDATE SET
             count=CASE WHEN start<=? THEN 1 ELSE count+1 END,
             start=CASE WHEN start<=? THEN excluded.start ELSE start END
-          RETURNING count""",
+          RETURNING count,start""",
             (digest(c, "limit", key), t, t - window, t - window),
         ).fetchone()
     if row[0] > maximum:
-        raise Problem(429, "操作太频繁，请稍后重试。")
+        wait = max(1, row["start"] + window - t)
+        raise Problem(429, f"操作太频繁，请在 {wait} 秒后重试。", retry_after=wait)

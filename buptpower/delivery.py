@@ -6,6 +6,9 @@ import logging
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+from html import escape
+from urllib.parse import urlsplit
 
 from . import plans, sources
 from .accounts import expire
@@ -15,16 +18,36 @@ from .monitor import maintain
 log = logging.getLogger("buptpower")
 
 
-def send(c, address, title, body, mid=None):
+def login_html(c, pin, minutes):
+    site = escape(urlsplit(c.origin).netloc)
+    return f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"></head>
+<body style="margin:0;background:#f3f6fb;color:#162744;font:15px/1.75 sans-serif">
+<div style="display:none;max-height:0;overflow:hidden">请在发起请求的浏览器中输入验证码，{minutes} 分钟内有效。若非本人操作，请忽略。</div>
+<div style="padding:24px 12px">
+<div style="max-width:460px;margin:auto;background:white;padding:28px;border-radius:16px;border:1px solid #e0e8f4">
+<div style="font-size:21px;font-weight:bold">BUPT<span style="color:#225fee">Power</span></div>
+<h1 style="font-size:21px;margin:24px 0 6px">邮箱登录验证码</h1>
+<p style="margin:0">请在刚才打开的 {site} 页面输入下方验证码。</p>
+<div style="margin:20px 0;padding:15px 0 15px 7px;font:bold 30px/1.5 monospace;text-align:center;letter-spacing:7px;color:#174bc8;background:#edf4ff;border-radius:12px">{escape(pin)}</div>
+<p>验证码 {minutes} 分钟内有效，重新发送后请使用最新一封邮件中的验证码。请勿向他人透露。</p>
+<p style="margin-bottom:0;font-size:13px;color:#62728c">该验证码仅用于登录 BUPTPower。若非本人操作，请忽略此邮件。</p>
+</div></div></body></html>"""
+
+
+def send(c, address, title, body, mid=None, *, html=None):
     if not c.mail:
         raise ValueError("没有配置邮件发送服务")
     message = EmailMessage()
     message["Subject"] = "BUPTPower · " + title
     message["From"] = c.sender
     message["To"] = address
-    if mid:
-        message["Message-ID"] = mid
-    message.set_content(body + "\n\n" + c.origin + "\n\nBUPTPower · 如需退订，请进入「提醒设置」。")
+    message["Date"] = formatdate(localtime=False)
+    message["Message-ID"] = mid or make_msgid(domain=urlsplit(c.origin).hostname)
+    footer = "\n\nBUPTPower · 如需退订，请进入「提醒设置」。" if mid else ""
+    message.set_content(body + "\n\n" + c.origin + footer)
+    if html:
+        message.add_alternative(html, subtype="html")
     context = ssl.create_default_context()
     if c.smtp_tls == "ssl":
         server = smtplib.SMTP_SSL(c.smtp_host, c.smtp_port, context=context, timeout=12)

@@ -12,6 +12,8 @@ onUnmounted(() => {
   document.body.classList.remove('modal-open')
 })
 function outside(e: MouseEvent) {
+  // Keyboard activation of a nested button may synthesize a click at (0, 0).
+  if (e.target !== dialog.value || e.detail === 0) return
   const r = dialog.value?.getBoundingClientRect()
   if (r && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom))
     emit('close')

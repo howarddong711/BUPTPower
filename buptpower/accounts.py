@@ -34,7 +34,7 @@ def new_session(db, c: Settings, uid: int, t: int) -> str:
 
 def logged_in(db, c: Settings, session: str, t: int):
     r = db.execute(
-        """SELECT u.* FROM sessions s JOIN users u ON u.id=s.user
+        """SELECT u.*,s.expires AS session_until FROM sessions s JOIN users u ON u.id=s.user
         WHERE s.hash=? AND s.expires>?""",
         (digest(c, "session", session), t),
     ).fetchone()
@@ -95,7 +95,7 @@ def mailbox(c, email):
         or address.rsplit("@", 1)[-1] not in c.login_domains
         or not address.isascii()
     ):
-        raise Problem(422, "请使用本站支持的邮箱域名。")
+        raise Problem(422, "此邮箱暂不支持，请选择 " + "、".join(c.login_domains) + "。")
     return address, digest(c, "login-email", address)
 
 
@@ -106,7 +106,9 @@ def link_mailbox(db, c, uid, email):
         "SELECT 1 FROM email_accounts WHERE user=? OR subject=?", (uid, subject)
     ).fetchone():
         raise Problem(409, "账号或邮箱已有绑定，不会自动合并。")
-    db.execute("INSERT INTO email_accounts VALUES(?,?)", (uid, subject))
+    db.execute(
+        "INSERT INTO email_accounts(user,subject,address) VALUES(?,?,?)", (uid, subject, address)
+    )
     db.execute("UPDATE users SET email=COALESCE(email, ?) WHERE id=?", (address, uid))
     db.execute("DELETE FROM login_pins WHERE subject=?", (subject,))
     db.execute("DELETE FROM sessions WHERE user=?", (uid,))
@@ -114,7 +116,9 @@ def link_mailbox(db, c, uid, email):
 
 def email_user(db, c, email, t):
     address, subject = mailbox(c, email)
-    found = db.execute("SELECT user FROM email_accounts WHERE subject=?", (subject,)).fetchone()
+    found = db.execute(
+        "UPDATE email_accounts SET address=? WHERE subject=? RETURNING user", (address, subject)
+    ).fetchone()
     if found:
         return found[0]
     uid = account(db, subject, "同学", t)

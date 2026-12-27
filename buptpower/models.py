@@ -1,6 +1,14 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 Name = Annotated[
     str,
@@ -45,7 +53,19 @@ class Pin(Payload):
     code: str = Field(pattern="^[0-9]{6}$")
 
 
-class LoginPin(Email, Pin):
+class LoginEmail(Email):
+    @field_validator("email", mode="before")
+    @classmethod
+    def plain_address(cls, value):
+        if not isinstance(value, str):
+            raise ValueError("请填写邮箱地址")
+        value = value.strip()
+        if not value.isascii() or value.count("@") != 1 or any(ch in value for ch in "<>"):
+            raise ValueError("请直接填写邮箱地址")
+        return value
+
+
+class LoginPin(LoginEmail, Pin):
     pass
 
 

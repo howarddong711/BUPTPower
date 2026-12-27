@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -10,6 +11,13 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_LOGIN_DOMAINS = ("qq.com", "163.com", "gmail.com", "bupt.edu.cn", "bupt.cn")
+_DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+
+
+def login_domains(value: str) -> tuple[str, ...]:
+    """Keep the operator's order for the domain suggestions on the login form."""
+    return tuple(dict.fromkeys(item.strip().lower() for item in value.split(",") if item.strip()))
 
 
 def _origin(url: str, *, secure: bool = True, allow_path: bool = False) -> str:
@@ -38,7 +46,7 @@ class Settings:
     interval: int = 10800
     stale_after: int = 28800
     cas: str = ""
-    login_domains: tuple[str, ...] = ("bupt.edu.cn",)
+    login_domains: tuple[str, ...] = DEFAULT_LOGIN_DOMAINS
     smtp_host: str = ""
     smtp_port: int = 465
     smtp_user: str = ""
@@ -102,7 +110,9 @@ class Settings:
             raise ValueError("采集间隔需为 30 至 1440 分钟，过期时间不能小于间隔")
         if self.smtp_tls not in {"ssl", "starttls"} or not 1 <= self.membership_days <= 365:
             raise ValueError("不支持的邮件传输方式或成员有效期")
-        if not self.login_domains or any(not d or "@" in d or "*" in d for d in self.login_domains):
+        if not self.login_domains or any(
+            len(d) > 253 or not _DOMAIN.fullmatch(d) for d in self.login_domains
+        ):
             raise ValueError("请配置允许登录的邮箱域名，多个域名用逗号分隔")
         if bool(self.smtp_host) != bool(self.sender) or any(c in self.sender for c in "\r\n"):
             raise ValueError("SMTP 主机和发件人必须一起配置")
@@ -142,11 +152,7 @@ def config() -> Settings:
         ),
         trusted_proxy=get("BP_TRUSTED_PROXY", "").strip(),
         cas=get("BP_CAS_BASE", "").rstrip("/"),
-        login_domains=tuple(
-            d.strip().lower()
-            for d in get("BP_LOGIN_DOMAINS", "bupt.edu.cn").split(",")
-            if d.strip()
-        ),
+        login_domains=login_domains(get("BP_LOGIN_DOMAINS", ",".join(DEFAULT_LOGIN_DOMAINS))),
         smtp_host=get("BP_SMTP_HOST", ""),
         smtp_port=int(get("BP_SMTP_PORT", "465")),
         smtp_user=get("BP_SMTP_USER", ""),

@@ -24,8 +24,9 @@ def main():
     )
     assert c.mode == "local" and c.origin == "http://127.0.0.1:18766"
 
-    def capture(cfg, address, title, body):
-        assert address in {"a@bupt.edu.cn", "b@bupt.edu.cn", "new@bupt.edu.cn"}
+    def capture(cfg, address, title, body, *, html=None):
+        assert address.rsplit("@", 1)[1] in cfg.login_domains
+        assert html and "BUPTPower" in html
         (cfg.db.parent / "test-mail").write_text(re.search(r"\b[0-9]{6}\b", body).group())
 
     def provider(url, **kwargs):
