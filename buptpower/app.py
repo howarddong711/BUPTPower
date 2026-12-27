@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import accounts, auth, delivery, display, email_login, meter, models, monitor
+from . import accounts, auth, delivery, display, email_login, meter, models, monitor, query
 from .config import Settings
 from .db import Problem, connect, digest, init, now, rate
 from .views import dashboard
@@ -129,20 +129,28 @@ def create(c: Settings, worker=True):
         return {"ok": True}
 
     @app.get("/api/session")
-    def session(req: Request):
+    def session(req: Request, res: Response):
+        t = now()
         with connect(c) as db:
             try:
-                u = me(db, req, now())
-                return dashboard(db, c, u, now())
+                u = me(db, req, t)
             except Problem as exc:
                 if exc.status != 401:
                     raise
-        return {
-            "mode": c.mode,
-            "user": None,
-            "mail": c.mail,
-            "login_domains": c.login_domains if c.mode == "local" else [],
-        }
+                u = None
+            result = (
+                dashboard(db, c, u, t)
+                if u
+                else {
+                    "mode": c.mode,
+                    "user": None,
+                    "mail": c.mail,
+                    "login_domains": c.login_domains if c.mode == "local" else [],
+                }
+            )
+            if c.mode == "local":
+                result["query"] = query.context(db, c, req, res, u, t)
+            return result
 
     @app.post("/api/auth/demo")
     def preview(req: Request, res: Response):
@@ -156,6 +164,7 @@ def create(c: Settings, worker=True):
 
     if c.mode == "local":
         display.routes(app, c, remote)
+        query.routes(app, c, remote, me, raw)
         email_login.routes(app, c, remote, login, cookie + "-otp")
 
     @app.get("/api/auth/cas")
@@ -193,6 +202,9 @@ def create(c: Settings, worker=True):
     def logout(req: Request, res: Response):
         with connect(c, True) as db:
             db.execute("DELETE FROM sessions WHERE hash=?", (digest(c, "session", raw(req)),))
+            db.execute(
+                "DELETE FROM lookup_flows WHERE owner=?", (digest(c, "lookup-session", raw(req)),)
+            )
         res.delete_cookie(cookie, secure=c.secure, httponly=True)
         return {"ok": True}
 
@@ -276,7 +288,8 @@ def create(c: Settings, worker=True):
         only("local", "campus", "demo")
         db, u, t = ctx
         rid = accounts.require_room(u, t)
-        if meter.active(db, c, rid, t):
+        automatic = db.execute("SELECT scope FROM rooms WHERE id=?", (rid,)).fetchone()[0]
+        if automatic.startswith(("public:", "oauth:")) or meter.active(db, c, rid, t):
             raise Problem(409, "宿舍已启用自动更新，不能同时手动写入。")
         if p.observed is not None and p.observed < u["joined"]:
             raise Problem(422, "只能录入绑定后的读数。若学校未显示更新时间，请留空。")

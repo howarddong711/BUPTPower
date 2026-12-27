@@ -30,6 +30,7 @@ export interface Snapshot {
   stale_after: number
   room:
     | (RoomLabel & {
+        floor?: number
         state: string
         issue: string | null
         subscribers: number

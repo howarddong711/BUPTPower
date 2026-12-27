@@ -90,6 +90,49 @@ def grant(db, c, uid, rid, secret, expires):
     )
 
 
+def authorize_url(c, callback, state, proof):
+    verifier = digest(c, "verifier", proof)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    )
+    return (
+        c.meter_authorize
+        + "?"
+        + urlencode(
+            {
+                "client_id": c.meter_client,
+                "redirect_uri": callback,
+                "response_type": "code",
+                "scope": "electricity.read",
+                "state": state,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        )
+    )
+
+
+def detach_if_delegated(db, uid):
+    # OAuth-only membership ends with that person's grant. Independently verified
+    # (legacy) membership can continue to use a roommate's scheduled readings.
+    row = db.execute(
+        """SELECT r.id FROM rooms r JOIN users u ON u.room=r.id
+                      WHERE u.id=? AND r.scope LIKE 'oauth:%'""",
+        (uid,),
+    ).fetchone()
+    if not row:
+        return
+    db.execute(
+        "DELETE FROM outbox WHERE state!='sent' AND notice IN (SELECT id FROM notices WHERE user=?)",
+        (uid,),
+    )
+    db.execute("UPDATE users SET room=NULL,joined=NULL,expires=NULL,low=0 WHERE id=?", (uid,))
+    db.execute(
+        "DELETE FROM rooms WHERE id=? AND NOT EXISTS(SELECT 1 FROM users WHERE room=?)",
+        (row["id"], row["id"]),
+    )
+
+
 def routes(app, c, me, raw):
     callback = c.origin + "/api/meter/callback"
 
@@ -97,6 +140,8 @@ def routes(app, c, me, raw):
     def revoke(req: Request):
         with connect(c, True) as db:
             uid = me(db, req, now())["id"]
+            db.execute("DELETE FROM lookup_flows WHERE user=?", (uid,))
+            detach_if_delegated(db, uid)
             db.execute("DELETE FROM meter_grants WHERE user=?", (uid,))
             db.execute("DELETE FROM meter_flows WHERE user=?", (uid,))
         return {"ok": True}
@@ -109,33 +154,15 @@ def routes(app, c, me, raw):
         t = now()
         state = token()
         proof = digest(c, "meter-flow", raw(req) + "." + state)
-        verifier = digest(c, "verifier", proof)
-        challenge = (
-            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-            .decode()
-            .rstrip("=")
-        )
         with connect(c, True) as db:
             u = me(db, req, t)
             rid = accounts.require_room(u, t)
+            if db.execute("SELECT scope FROM rooms WHERE id=?", (rid,)).fetchone()[0]:
+                raise Problem(409, "请在首页选择宿舍重新查询。")
             db.execute(
                 "INSERT OR REPLACE INTO meter_flows VALUES(?,?,?,?)", (u["id"], rid, proof, t + 300)
             )
-        return {
-            "url": c.meter_authorize
-            + "?"
-            + urlencode(
-                {
-                    "client_id": c.meter_client,
-                    "redirect_uri": callback,
-                    "response_type": "code",
-                    "scope": "electricity.read",
-                    "state": state,
-                    "code_challenge": challenge,
-                    "code_challenge_method": "S256",
-                }
-            )
-        }
+        return {"url": authorize_url(c, callback, state, proof)}
 
     @app.get("/api/meter/callback")
     def finish(req: Request, state: str = "", code: str = ""):
@@ -205,10 +232,12 @@ def active(db, c, rid, t):
 
 
 def claim(db, c, t):
-    if not c.meter_enabled:
+    from .sources import paused
+
+    if not c.meter_enabled or paused(db, c, c.meter_url, t):
         return None
     row = db.execute(
-        """SELECT r.id,r.campus,r.building,r.number,g.user,g.secret,g.expires,g.revision
+        """SELECT r.id,r.campus,r.building,r.number,r.scope,g.user,g.secret,g.expires,g.revision
         FROM rooms r JOIN meter_grants g ON r.id=g.room
         JOIN users u ON g.user=u.id AND u.room=r.id
         WHERE u.expires>? AND u.subscribed=1 AND r.state!='limited'
@@ -255,6 +284,14 @@ def fetch(c, job, t):
                 (box.encrypt(secret), expires, job["revision"]),
             )
     room = {k: job[k] for k in ("campus", "building", "number")}
+    if job.get("scope", "").startswith("oauth:"):
+        from .sources import Room, checked
+
+        label = Room(**room, floor=int(job["scope"].rsplit(":", 1)[-1]))
+        result = request(
+            c.meter_url, headers={"Authorization": "Bearer " + access}, params=label.model_dump()
+        )
+        return checked(c, label, result, now())
     result = request(c.meter_url, headers={"Authorization": "Bearer " + access}, params=room)
     reading = Reading.model_validate(result)
     if any(getattr(reading, k) != v for k, v in room.items()):
@@ -283,8 +320,13 @@ def complete(db, c, job, t, reading=None, failure=None):
             failure = Failure("unavailable")
     kind = failure.kind
     delay = max(failure.wait, min(86400, c.interval * 2 ** min(3, r["failures"])))
+    if kind == "limited":
+        from .sources import pause
+
+        pause(db, c, c.meter_url, t, delay)
     if kind in ("reauth", "room_mismatch"):
         db.execute("DELETE FROM meter_grants WHERE revision=?", (job["revision"],))
+        detach_if_delegated(db, job["user"])
         monitor.notice(
             db, accounts.user(db, job["user"]), "auth", "请检查查电授权", monitor.ERRORS[kind], t
         )

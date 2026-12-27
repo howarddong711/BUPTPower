@@ -55,6 +55,8 @@ def leave(db, uid):
     db.execute("DELETE FROM meter_grants WHERE user=?", (uid,))
     db.execute("DELETE FROM meter_flows WHERE user=?", (uid,))
     db.execute("DELETE FROM requests WHERE user=?", (uid,))
+    db.execute("DELETE FROM lookup_flows WHERE user=?", (uid,))
+    db.execute("DELETE FROM plans WHERE user=?", (uid,))
     db.execute("DELETE FROM notices WHERE user=?", (uid,))
     db.execute("DELETE FROM codes WHERE user=?", (uid,))
     db.execute(
@@ -62,7 +64,7 @@ def leave(db, uid):
     )
     if u["room"]:
         db.execute(
-            "DELETE FROM rooms WHERE id=? AND NOT EXISTS (SELECT 1 FROM users WHERE room=?)",
+            "DELETE FROM rooms WHERE id=? AND scope NOT LIKE 'public:%' AND NOT EXISTS (SELECT 1 FROM users WHERE room=?)",
             (u["room"], u["room"]),
         )
 
@@ -149,9 +151,24 @@ def expire(db, c, t):
         "SELECT id FROM users WHERE room IS NOT NULL AND expires<=?", (t,)
     ).fetchall():
         leave(db, r["id"])
-    for table in ("sessions", "codes", "flows", "meter_flows", "login_pins", "room_displays"):
+    for table in (
+        "sessions",
+        "codes",
+        "flows",
+        "meter_flows",
+        "login_pins",
+        "room_displays",
+        "guest_queries",
+        "lookup_flows",
+    ):
         db.execute(f"DELETE FROM {table} WHERE expires<=?", (t,))
     db.execute("DELETE FROM requests WHERE created<=?", (t - 7 * DAY,))
+    db.execute("DELETE FROM source_pauses WHERE until<=?", (t,))
+    db.execute(
+        """DELETE FROM rooms WHERE scope LIKE 'public:%' AND next_due<? AND
+                NOT EXISTS (SELECT 1 FROM users WHERE room=rooms.id)""",
+        (t - DAY,),
+    )
     db.execute("DELETE FROM limits WHERE start<?", (t - 2 * DAY,))
     db.execute("DELETE FROM readings WHERE received<?", (t - 90 * DAY,))
     db.execute("DELETE FROM notices WHERE created<?", (t - 90 * DAY,))

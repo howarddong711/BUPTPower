@@ -51,6 +51,8 @@ import LogTable from './LogTable.vue'
 import Stats from './Stats.vue'
 import Campus from './Campus.vue'
 import AuthScreen from './AuthScreen.vue'
+import Lookup from './Lookup.vue'
+import type {QueryInfo} from './lookup'
 import Preferences from './Preferences.vue'
 import SourcePanel from './SourcePanel.vue'
 import Dialog from './Dialog.vue'
@@ -62,6 +64,7 @@ const deliveryLabels: Record<string, string> = {
   sending: '正在投递',
 }
 const mode = ref<Mode>('demo')
+const queryInfo = ref<QueryInfo>()
 const mailEnabled = ref(false)
 const loginDomains = ref<string[]>([])
 const page = ref<Page>('overview')
@@ -142,16 +145,17 @@ function open(v: Modal) {
 async function load(auto = false) {
   const call = ++seq
   try {
-    let result = await api<Snapshot>('session')
+    let result = await api<Snapshot & { query?: QueryInfo }>('session')
     if (auto && !result.user && result.mode === 'demo') {
       await api('auth/demo', {})
-      result = await api<Snapshot>('session')
+      result = await api<Snapshot & { query?: QueryInfo }>('session')
     }
     if (call !== seq) return
     fatal.value = ''
     mode.value = result.mode
+    queryInfo.value = result.query
     mailEnabled.value = !!result.mail
-    loginDomains.value = result.login_domains || []
+    if (result.login_domains) loginDomains.value = result.login_domains
     data.value = result.user ? result : null
     if (!data.value?.room) modal.value = null
     current.value = result.server_time || Math.floor(Date.now() / 1000)
@@ -252,13 +256,12 @@ onUnmounted(() => {
   <div v-else-if="fatal" class="loading">
     <TriangleAlert />{{ fatal }}<button class="secondary" @click="load(true)">重试</button>
   </div>
+  <Lookup v-else-if="mode==='local' && queryInfo" :data="data" :query="queryInfo" :enabled="mailEnabled" :domains="loginDomains" @refresh="load()" />
   <AuthScreen
     v-else-if="!data?.room"
     :data="data"
     :mode="mode"
     :loginFailed="loginFailed"
-    :mail-enabled="mailEnabled"
-    :login-domains="loginDomains"
     @refresh="load()"
     @logout="logout"
   />

@@ -56,3 +56,42 @@ class Entry(Payload):
 
 class DemoAction(Payload):
     action: Literal["low", "recover", "stale", "reset", "switch"]
+
+
+class Room(Binding):
+    floor: int = Field(ge=1, le=99)
+
+    @model_validator(mode="after")
+    def check_floor(self):
+        if (
+            self.campus == "西土城"
+            and self.building == "学五楼"
+            and not (
+                self.number.isascii()
+                and self.number.isdigit()
+                and 3 <= len(self.number) <= 4
+                and int(self.number[:-2]) == self.floor
+            )
+        ):
+            raise ValueError("请核对学五楼的楼层和房间号")
+        return self
+
+
+class Authorization(Payload):
+    room: Room
+    monitor: bool = False
+
+
+class Plan(Payload):
+    room: Room
+    threshold: float = Field(ge=0.1, le=10000, allow_inf_nan=False)
+    email_on: bool
+    enabled: bool
+    low_alert: bool
+    daily: str | None = Field(default=None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+    @model_validator(mode="after")
+    def has_alert(self):
+        if self.enabled and not (self.daily or self.low_alert):
+            raise ValueError("请至少开启一种提醒")
+        return self

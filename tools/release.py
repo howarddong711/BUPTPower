@@ -27,6 +27,7 @@ patterns = (
     "tools/*.py",
     "docs/*.md",
     "docs/overview.png",
+    "docs/lookup.png",
     "examples/synthetic.csv",
     "web/index.html",
     "web/.prettier*",

@@ -50,6 +50,8 @@ class Settings:
     meter_token: str = ""
     meter_url: str = ""
     meter_client: str = ""
+    public_meter: str = ""
+    public_campuses: tuple[str, ...] = ("西土城", "沙河")
     trusted_proxy: str = ""
     static: Path = ROOT / "web" / "dist"
 
@@ -73,6 +75,14 @@ class Settings:
             for endpoint in endpoints:
                 _origin(endpoint, allow_path=True)
 
+        if self.public_meter:
+            _origin(self.public_meter, allow_path=True)
+            if (
+                self.mode != "local"
+                or not self.public_campuses
+                or not set(self.public_campuses) <= {"西土城", "沙河"}
+            ):
+                raise ValueError("请核对免认证电量源的运行模式与校区范围")
         if self.trusted_proxy:
             ip_address(self.trusted_proxy)
         if self.mode not in {"demo", "local", "campus"}:
@@ -126,6 +136,10 @@ def config() -> Settings:
         meter_token=get("BP_METER_TOKEN_URL", ""),
         meter_url=get("BP_METER_URL", ""),
         meter_client=get("BP_METER_CLIENT_ID", ""),
+        public_meter=get("BP_PUBLIC_METER_URL", "").strip(),
+        public_campuses=tuple(
+            x.strip() for x in get("BP_PUBLIC_CAMPUSES", "西土城,沙河").split(",") if x.strip()
+        ),
         trusted_proxy=get("BP_TRUSTED_PROXY", "").strip(),
         cas=get("BP_CAS_BASE", "").rstrip("/"),
         login_domains=tuple(

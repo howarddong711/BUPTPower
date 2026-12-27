@@ -7,6 +7,7 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 
+from . import plans, sources
 from .accounts import expire
 from .db import connect, now
 from .monitor import maintain
@@ -62,6 +63,19 @@ def deliver_one(c, t, transport=send):
             or (row["kind"] == "low" and not u["low"])
             or (row["kind"] == "recovered" and u["low"])
         )
+        if not obsolete and row["kind"] == "daily":
+            plan = db.execute("SELECT * FROM plans WHERE user=?", (u["id"],)).fetchone()
+            obsolete = (
+                not plan
+                or not plan["daily"]
+                or not plans.connected(db, c, u, plans.address(plan), t)
+                or plans.day(t) != plans.day(row["created"])
+                or t - row["created"] > 3600
+                or not db.execute(
+                    "SELECT 1 FROM readings WHERE room=? AND source='server' AND observed BETWEEN ? AND ?",
+                    (u["room"], t - c.stale_after, t),
+                ).fetchone()
+            )
         if not obsolete and row["kind"] == "stale":
             obsolete = bool(
                 db.execute(
@@ -105,6 +119,12 @@ def tick(c):
             maintain(db, c, t)
     if c.meter_enabled:
         meter.poll(c)
+    if c.public_meter:
+        sources.poll(c)
+        plans.pending(c, now())
+    if c.mode == "local":
+        with connect(c, True) as db:
+            plans.due(db, c, now())
     for _ in range(30):
         if not deliver_one(c, now()):
             break

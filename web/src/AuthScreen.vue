@@ -3,13 +3,10 @@ import { ref } from 'vue'
 import { ArrowRight, ShieldCheck, BadgeCheck, LogOut } from '@lucide/vue'
 import { api, type Mode, type Snapshot } from './core'
 import Campus from './Campus.vue'
-import Guest from './Guest.vue'
 const p = defineProps<{
   mode: Mode
   data: Snapshot | null
   loginFailed: boolean
-  mailEnabled: boolean
-  loginDomains: string[]
 }>()
 const emit = defineEmits<{ refresh: []; logout: [] }>()
 const campus = ref('西土城'),
@@ -36,13 +33,7 @@ async function submit() {
 }
 </script>
 <template>
-  <Guest
-    v-if="mode === 'local' && !data"
-    :enabled="mailEnabled"
-    :domains="loginDomains"
-    @refresh="emit('refresh')"
-  />
-  <main v-else class="signin">
+  <main class="signin">
     <div class="signin-card">
       <div class="hero">
         <Campus />

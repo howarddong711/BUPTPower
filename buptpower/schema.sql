@@ -88,3 +88,22 @@ CREATE TABLE IF NOT EXISTS email_accounts(
 CREATE TABLE IF NOT EXISTS room_displays(
  hash TEXT PRIMARY KEY, ref TEXT UNIQUE NOT NULL, scope TEXT, expires INTEGER NOT NULL
 );
+
+-- A visitor's quota stores no dorm label, identity or reading.
+CREATE TABLE IF NOT EXISTS guest_queries(
+ hash TEXT PRIMARY KEY, expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lookup_flows(
+ owner TEXT PRIMARY KEY, proof TEXT NOT NULL UNIQUE, room TEXT NOT NULL,
+ monitor INTEGER NOT NULL, expires INTEGER NOT NULL, result TEXT,
+ user INTEGER REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS source_pauses(
+ source TEXT PRIMARY KEY, until INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plans(
+ user INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ campus TEXT NOT NULL, building TEXT NOT NULL, floor INTEGER NOT NULL, number TEXT NOT NULL,
+ daily TEXT, next_at INTEGER, last_day INTEGER, low_alert INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plans_due ON plans(next_at);

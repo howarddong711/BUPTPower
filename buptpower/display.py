@@ -88,29 +88,47 @@ def present(r, t):
     }
 
 
+def cookie_name(c):
+    return ("__Host-" if c.secure else "") + "power-view"
+
+
+def grant_for(db, c, req, t):
+    raw = req.cookies.get(cookie_name(c))
+    if raw:
+        return db.execute(
+            "SELECT * FROM room_displays WHERE hash=? AND expires>?",
+            (digest(c, "display", raw), t),
+        ).fetchone()
+
+
+def approved(db, c, req, t):
+    grant = grant_for(db, c, req, t)
+    if grant and grant["scope"]:
+        report = read()
+        if report and scope(c, report) == grant["scope"]:
+            return report
+
+
 def routes(app, c, remote):
-    cookie = ("__Host-" if c.secure else "") + "power-view"
+    cookie = cookie_name(c)
 
     def key(req):
         return digest(c, "display", req.cookies.get(cookie, ""))
 
     @app.get("/api/display")
     def view(req: Request):
-        if not req.cookies.get(cookie):
-            return {"state": "guest"}
+        # Status only. All readings, including this private feed, go through /api/query.
         t = now()
         with connect(c) as db:
-            grant = db.execute(
-                "SELECT * FROM room_displays WHERE hash=? AND expires>?", (key(req), t)
-            ).fetchone()
+            grant = grant_for(db, c, req, t)
             if not grant:
                 return {"state": "guest"}
             if not grant["scope"]:
                 return {"state": "pending", "ref": grant["ref"], "expires": grant["expires"]}
-            report = read()
-            if not report or scope(c, report) != grant["scope"]:
+            report = approved(db, c, req, t)
+            if not report:
                 return {"state": "unavailable"}
-            return present(report, t)
+            return {"state": present(report, t)["state"], "expires": grant["expires"]}
 
     @app.post("/api/display/request")
     def request(req: Request, res: Response):

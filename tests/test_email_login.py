@@ -39,6 +39,13 @@ def test_guest(cfg):
         "user": None,
         "mail": False,
         "login_domains": ["bupt.edu.cn"],
+        "query": {
+            "authorization": False,
+            "private_feed": False,
+            "guest_used": False,
+            "plan": None,
+            "public_campuses": [],
+        },
     }
     assert h.post(SEND, json={"email": EMAIL}).status_code == 503
     assert h.post(VERIFY, json={"email": EMAIL, "code": "000000"}).status_code == 503

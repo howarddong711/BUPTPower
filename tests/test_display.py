@@ -56,14 +56,37 @@ def test_private_readonly_room(tmp_path, monkeypatch):
     publish(
         state="monitoring", latest=[t - 60, "9.12"], received=t, samples=1, next_check=t + 21600
     )
+    a.get("/api/session")
+    b.get("/api/session")
+    target = dict(campus="西土城", building="学五楼", number="301", floor=3)
+    assert b.post("/api/query", json=target).json() == {"state": "unconnected"}
+    assert a.post("/api/query", json=dict(target, number="302")).json() == {"state": "unconnected"}
+    assert a.get("/api/session").json()["query"]["guest_used"] is False
     with ThreadPoolExecutor(4) as pool:
-        assert list(pool.map(lambda _: a.get(url).json()["remaining"], range(8))) == [9.12] * 8
+        hits = list(pool.map(lambda _: a.post("/api/query", json=target).json(), range(8)))
+    assert [v["remaining"] for v in hits if "remaining" in v] == [9.12]
+    assert [v["state"] for v in hits].count("login_required") == 7
+    assert a.get("/api/session").json()["query"]["guest_used"] is True
+    assert "remaining" not in a.get(url).json()
     assert a.get(url).headers["cache-control"] == "no-store"
     assert b.get(url).json() == guest
     assert b.post(url + "/request", json={"room": room, "ref": ref}).json()["state"] == "pending"
     assert "remaining" not in b.get(url).json()
     publish(samples=2, latest=[t, "0"])
-    assert a.get(url).json()["remaining"] == 0
+    assert a.post("/api/query", json=target).json() == {"state": "login_required"}
+    assert "remaining" not in a.get(url).json()
+    from buptpower import accounts
+
+    with connect(c, True) as db:
+        uid = accounts.email_user(db, c, "test@bupt.edu.cn", t)
+        signed = accounts.new_session(db, c, uid, t)
+    a.cookies.set("__Host-bp-local-mail", signed)
+    assert a.post("/api/query", json=target).json()["remaining"] == 0
+    assert a.post("/api/query", json=target).json()["remaining"] == 0
+    assert a.get("/api/session").json()["readings"] == []
+    assert a.get("/api/session").json()["room"] is None
+    b.cookies.set("__Host-bp-local-mail", signed)
+    assert b.post("/api/query", json=target).json() == {"state": "unconnected"}
     publish(heartbeat=t - 130)
     assert a.get(url).json()["state"] == "offline"
     publish(room=room[:-1] + ["5-302"])

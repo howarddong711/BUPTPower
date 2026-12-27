@@ -10,6 +10,7 @@ ERRORS = {
     "limited": "查询受限，已暂停自动更新。请遵循数据源的限制。",
     "unavailable": "暂时无法从数据源获取读数，稍后会自动重试。",
     "room_mismatch": "数据源的房间与绑定宿舍不符，授权已停用。",
+    "stale": "最近一次电量已过期，请等待新读数。",
     "timeout": "查询任务未按时返回。",
 }
 
@@ -25,12 +26,15 @@ def notice(db, u, kind, title, body, t):
         "INSERT INTO notices(user,kind,title,body,created) VALUES(?,?,?,?,?) RETURNING id",
         (u["id"], kind, title, body, t),
     ).fetchone()[0]
-    if u["email_on"] and u["email"] and u["subscribed"] and u["expires"] > t:
+    if u["email_on"] and u["email"] and u["subscribed"] and u["expires"] and u["expires"] > t:
         db.execute("INSERT INTO outbox(notice,address,due) VALUES(?,?,?)", (nid, u["email"], t))
 
 
 def evaluate(db, u, value, t):
-    if not u["subscribed"]:
+    if (
+        not u["subscribed"]
+        or db.execute("SELECT 1 FROM plans WHERE user=? AND low_alert=0", (u["id"],)).fetchone()
+    ):
         return
     low = value <= u["threshold"]
     if low == bool(u["low"]):
