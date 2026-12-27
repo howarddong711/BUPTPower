@@ -71,9 +71,19 @@ def context(db, c, req, res, u, t):
         "private_feed": display.FEED.parent.is_dir(),
         "plan": plans.summary(db, c, u, t) if u else None,
     }
-    if result["private_feed"] and display.grant_for(db, c, req, t):
-        # No address or reading is disclosed by the session endpoint.
+    grant = display.grant_for(db, c, req, t) if result["private_feed"] else None
+    if grant:
+        # A stopped private trial remains manageable, but stays out of normal sign-in.
         result["device"] = True
+        if grant["scope"]:
+            report = display.approved(db, c, req, t)
+            if not report or display.present(report, t)["state"] in {
+                "paused",
+                "finished",
+                "login_timeout",
+                "offline",
+            }:
+                result["device_inactive"] = True
         if owner and result["guest_used"] and previous(db, c, req, owner, t):
             result["receipt"] = True
     return result

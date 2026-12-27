@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import accounts, auth, delivery, display, email_login, meter, models, monitor, query
+from . import accounts, auth, delivery, display, email_login, meter, models, monitor, query, school
 from .config import Settings
 from .db import Problem, connect, digest, init, now, rate
 from .views import dashboard
@@ -107,6 +107,7 @@ def create(c: Settings, worker=True):
         return req.cookies.get(cookie, "")
 
     def login(db, req, res, uid, t):
+        school.forget(db, c, req, res)
         db.execute("DELETE FROM sessions WHERE hash=?", (digest(c, "session", raw(req)),))
         res.set_cookie(
             cookie,
@@ -153,6 +154,8 @@ def create(c: Settings, worker=True):
             )
             if c.mode == "local":
                 result["query"] = query.context(db, c, req, res, u, t)
+                if c.school_login != "off":
+                    result["query"]["school"] = school.status(db, c, req, t)
                 if u:
                     account = db.execute(
                         """SELECT address, (SELECT COUNT(*) FROM sessions WHERE user=? AND expires>?) AS devices
@@ -177,6 +180,7 @@ def create(c: Settings, worker=True):
         return {"ok": True}
 
     if c.mode == "local":
+        school.routes(app, c, remote, raw)
         display.routes(app, c, remote)
         query.routes(app, c, remote, me, raw)
         email_login.routes(app, c, remote, login, cookie + "-otp")
@@ -193,6 +197,8 @@ def create(c: Settings, worker=True):
 
     @app.get("/api/auth/callback")
     def callback(req: Request, state: str = "", ticket: str = ""):
+        if c.mode == "local" and c.school_login != "off":
+            return school.callback(c, req, raw(req), state, ticket)
         only("campus")
         proof = req.cookies.get(flow_cookie, "")
         with connect(c, True) as db:
@@ -215,6 +221,7 @@ def create(c: Settings, worker=True):
     @app.post("/api/auth/logout")
     def logout(req: Request, res: Response):
         with connect(c, True) as db:
+            school.forget(db, c, req, res)
             db.execute("DELETE FROM sessions WHERE hash=?", (digest(c, "session", raw(req)),))
             db.execute(
                 "DELETE FROM lookup_flows WHERE owner=?", (digest(c, "lookup-session", raw(req)),)
@@ -244,9 +251,10 @@ def create(c: Settings, worker=True):
         return {"receipt": accounts.request_bind(db, u["id"], p.campus, p.building, p.number, t)}
 
     @app.post("/api/leave")
-    async def leave(res: Response, ctx=Depends(tx, scope="function")):
+    async def leave(req: Request, res: Response, ctx=Depends(tx, scope="function")):
         only("campus", "local")
         db, u, _ = ctx
+        school.forget(db, c, req, res)
         accounts.leave(db, u["id"])
         db.execute("DELETE FROM users WHERE id=?", (u["id"],))
         res.delete_cookie(cookie, secure=c.secure, httponly=True)

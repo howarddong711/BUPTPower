@@ -35,6 +35,8 @@ import {
 import { api, fmt, daily, estimate, type Snapshot } from './core'
 import {
   buildings,
+  rememberChoice,
+  takeChoice,
   coverage,
   kwh,
   label,
@@ -47,6 +49,7 @@ import {
 import Campus from './Campus.vue'
 import RoomForm from './RoomForm.vue'
 import EmailLogin from './EmailLogin.vue'
+import SchoolLogin from './SchoolLogin.vue'
 import ReminderPlan from './ReminderPlan.vue'
 import Dialog from './Dialog.vue'
 import Device from './Device.vue'
@@ -106,7 +109,7 @@ const current = computed(() => props.now || Math.floor(Date.now() / 1000))
 const guestHelp = computed(() => {
   if (result.value?.source === 'private') return '本次电量仅在已确认的浏览器显示。'
   if (props.query.receipt) return '上次的电量结果仍可查看。'
-  if (props.query.device) return '点「本机查电」查看查询进度。'
+  if (showDevice.value) return '点「本机查电」查看查询进度。'
   if (!props.query.public_campuses.length && !props.query.authorization)
     return props.enabled ? '校区查电待接入，可先设置提醒。' : '选择校区，查看查电服务接入情况。'
   return props.enabled ? '访客可查一次，登录可多次查电。' : '访客可查一次。'
@@ -116,8 +119,8 @@ const access = computed(() => coverage(props.query, focusedCampus.value))
 const coverageLabels = { direct: '可直接查询', personal: '需个人授权', waiting: '等待接入' }
 const sourceHint = computed(() => {
   if (access.value === 'direct') return '优先直接查电，需要学校授权时会提示。'
-  if (access.value === 'personal') return '选择宿舍后，在学校页面完成查电授权。'
-  if (props.query.device) return '本机查询与校区查电分开管理。'
+  if (access.value === 'personal') return '登录或扫码请在学校页面完成，授权后自动返回。'
+  if (showDevice.value) return '本机查询与校区查电分开管理。'
   return focusedCampus.value + '暂未接入全校查电，未查到读数不计次。'
 })
 const historyDays = computed(() => daily(props.data?.readings || [], current.value))
@@ -139,7 +142,26 @@ const warning = computed(
     ),
 )
 const forecast = computed(() => estimate(historyDays.value, lastReading.value?.remaining, outdated.value))
-const showDevice = computed(() => !!props.query.device)
+const showDevice = computed(() => !!props.query.device && !props.query.device_inactive)
+const directSchool = computed(
+  () =>
+    access.value === 'personal' &&
+    !spent.value &&
+    !showDevice.value &&
+    !props.data?.room?.authorized &&
+    result.value?.state !== 'ok',
+)
+function rememberSelected() {
+  rememberChoice(result.value?.source === 'private' ? undefined : form.value?.read(true) || undefined)
+}
+function handleSchoolReturn(outcome: string) {
+  if (outcome === 'verified' && props.query.school?.state === 'verified') {
+    flash('北邮身份已验证')
+  } else {
+    error.value =
+      outcome === 'unavailable' ? '北邮统一认证暂未开通。' : '北邮认证未完成或已过期，可重新登录。'
+  }
+}
 watch(showDevice, (enabled) => {
   if (!enabled && result.value?.source === 'private') {
     clear()
@@ -312,6 +334,8 @@ async function lookup(retry = 0) {
   }
   const room = form.value?.read()
   if (!room) return
+  const shouldAuthorize = directSchool.value && retry === 0
+  const requestedMonitoring = shouldAuthorize && tracking.value
   if (!retry) clear()
   selected.value = room
   const seq = ++sequence
@@ -319,6 +343,10 @@ async function lookup(retry = 0) {
   try {
     const value = await api<Outcome>('query', room)
     if (seq !== sequence) return
+    if (shouldAuthorize && value.state === 'authorization_required') {
+      await requestPower(room, requestedMonitoring)
+      return
+    }
     result.value = value
     if (value.state === 'ok' || value.state === 'login_required') {
       if (!props.data) used.value = true
@@ -335,15 +363,16 @@ async function lookup(retry = 0) {
     if (seq === sequence) pending.value = false
   }
 }
+async function requestPower(room: Dorm, monitor: boolean) {
+  const { url } = await api<{ url: string }>('query/authorize', { room, monitor: !!props.data && monitor })
+  rememberChoice(room)
+  location.assign(url)
+}
 async function authorize() {
   if (pending.value || !selected.value) return
   pending.value = true
   try {
-    const { url } = await api<{ url: string }>('query/authorize', {
-      room: selected.value,
-      monitor: !!props.data && tracking.value,
-    })
-    location.assign(url)
+    await requestPower(selected.value, tracking.value)
   } catch (e) {
     error.value = (e as Error).message
     pending.value = false
@@ -394,7 +423,11 @@ onMounted(async () => {
   const params = new URLSearchParams(location.search)
   if (params.has('device')) show('device')
   const callback = params.get('lookup')
-  if (callback || params.has('device')) history.replaceState(null, '', '/')
+  const school = params.get('school')
+  const draft = takeChoice()
+  if (callback || school || params.has('device')) history.replaceState(null, '', '/')
+  if ((school || callback) && draft) form.value?.reset(draft, true)
+  if (school) handleSchoolReturn(school)
   if (!callback) return
   if (callback !== 'ready') {
     result.value = { state: ['stale', 'limited', 'room_mismatch'].includes(callback) ? callback : 'failed' }
@@ -521,6 +554,16 @@ onUnmounted(() => {
         </button>
         <form @submit.prevent="lookup()">
           <RoomForm ref="form" :initial="home" :disabled="pending" @change="clear" />
+          <template v-if="directSchool && data">
+            <label class="tracking"
+              ><input
+                type="checkbox"
+                v-model="tracking"
+                :disabled="pending"
+              />授权后自动更新这间宿舍的电量</label
+            >
+            <p class="muted" v-if="tracking">将保留只读授权，已核验的室友共享更新。可在账户中停用。</p>
+          </template>
           <button
             v-if="spent && enabled"
             ref="action"
@@ -534,7 +577,7 @@ onUnmounted(() => {
             <LoaderCircle v-if="pending" class="spin" :size="19" /><RefreshCw
               v-else-if="result?.state === 'ok'"
               :size="17"
-            /><Search v-else :size="19" />
+            /><ShieldCheck v-else-if="directSchool" :size="19" /><Search v-else :size="19" />
             {{
               pending
                 ? '正在查询…'
@@ -542,10 +585,28 @@ onUnmounted(() => {
                   ? '本次查询已完成'
                   : result?.state === 'ok'
                     ? '再次查询'
-                    : '查询电量'
+                    : directSchool
+                      ? '北邮统一认证并查询'
+                      : '查询电量'
             }}
           </button>
         </form>
+        <SchoolLogin
+          v-if="
+            query.school &&
+            access !== 'personal' &&
+            result?.state !== 'authorization_required' &&
+            result?.source !== 'private'
+          "
+          :service="query.school"
+          :now="current"
+          :disabled="pending"
+          :signed-in="!!data"
+          :mail="enabled"
+          @leaving="rememberSelected"
+          @refreshed="emit('refresh')"
+          @email="login()"
+        />
         <div ref="receipt" aria-live="polite" class="response">
           <div v-if="result?.state === 'ok' && result.room" class="reading">
             <div class="balance">
@@ -791,6 +852,14 @@ onUnmounted(() => {
     </button>
   </Dialog>
   <Dialog v-if="panel === 'about'" title="使用说明" @close="show(null)">
+    <button
+      v-if="query.device && query.device_inactive"
+      type="button"
+      class="secondary"
+      @click="show('device')"
+    >
+      <MonitorCheck :size="17" />管理已确认的浏览器
+    </button>
     <button type="button" class="secondary" @click="show('coverage')">
       <RadioTower :size="17" />校区接入情况
     </button>

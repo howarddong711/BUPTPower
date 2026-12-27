@@ -15,7 +15,9 @@ export interface QueryInfo {
   public_campuses: string[]
   authorization: boolean
   private_feed: boolean
+  school?: { state: 'pending' | 'available' | 'verified'; expires?: number }
   device?: boolean
+  device_inactive?: boolean
   receipt?: boolean
   plan: Plan | null
 }
@@ -108,7 +110,42 @@ export const messages: Record<string, string> = {
   checking: '正在查询电量，请稍候。',
   reauth: '查电授权已过期，请重新授权。',
   finished: '本次监控已结束，暂时没有新读数。',
+  paused: '本次查电已停止。浏览器仍已确认，无需重新申请。',
   offline: '电表更新服务暂时离线，请稍后再试。',
   room_unverified: '无法确认宿舍信息，已停止本次查询。',
   no_new_result: '学校暂时没有返回新读数。',
+}
+
+// Only the current tab can restore a room after leaving for the school's site.
+// Never retain a login ticket, a reading or a request to start monitoring.
+const roomKey = 'bp-school-room'
+export function rememberChoice(room?: Dorm) {
+  try {
+    sessionStorage.removeItem(roomKey)
+    if (room) sessionStorage.setItem(roomKey, JSON.stringify({ room, until: Date.now() + 300000 }))
+  } catch {
+    /* The school redirect still works with web storage disabled. */
+  }
+}
+export function takeChoice(): Dorm | undefined {
+  try {
+    const saved = sessionStorage.getItem(roomKey)
+    if (!saved) return
+    sessionStorage.removeItem(roomKey)
+    const { room, until } = JSON.parse(saved)
+    if (
+      until > Date.now() &&
+      Object.hasOwn(buildings, room.campus) &&
+      typeof room.building === 'string' &&
+      room.building.length <= 32 &&
+      typeof room.number === 'string' &&
+      room.number.length <= 32 &&
+      Number.isInteger(room.floor) &&
+      room.floor >= 1 &&
+      room.floor <= 99
+    )
+      return { campus: room.campus, building: room.building, floor: room.floor, number: room.number }
+  } catch {
+    /* A missing draft should never prevent sign in. */
+  }
 }

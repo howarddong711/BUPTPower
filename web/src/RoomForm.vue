@@ -48,15 +48,15 @@ watch(
   },
   { flush: 'sync' },
 )
-function read(): Dorm | null {
+function read(quiet = false): Dorm | null {
   if (!actual.value || !floor.value || !number.value) {
-    error.value = '请先选好校区、公寓、楼层并填写宿舍号。'
+    if (!quiet) error.value = '请先选好校区、公寓、楼层并填写宿舍号。'
     return null
   }
   const value = number.value.trim()
   const fifth = campus.value === '西土城' && actual.value === '学五楼'
   if (fifth && (!/^(5-)?[1-9]\d{2,3}$/.test(value) || defaultFloor(value) !== floor.value)) {
-    error.value = '楼层和宿舍号不一致，请核对后再查询。'
+    if (!quiet) error.value = '楼层和宿舍号不一致，请核对后再查询。'
     return null
   }
   return {

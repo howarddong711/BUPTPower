@@ -371,3 +371,120 @@ test('approved browser waits for a private reading without auto-spending a looku
   expect(lookups).toBe(0)
   expect(reopens).toBe(1)
 })
+
+async function signInPreview(page, state) {
+  const initial = await (await page.request.get(site + '/api/session')).json()
+  await page.route('**/api/session', (route) => {
+    const body = structuredClone(initial)
+    Object.assign(body.query, { public_campuses: [], ...state() })
+    return route.fulfill({ json: body })
+  })
+}
+test('pending school integration gives a clear reason, not an external login or a made-up QR', async ({
+  page,
+}) => {
+  await signInPreview(page, () => ({ school: { state: 'pending' }, device: true, device_inactive: true }))
+  const submissions = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST') submissions.push(r.url())
+  })
+  await page.goto(site)
+  const school = page.getByRole('button', { name: /北邮统一认证/ })
+  await expect(school).toContainText('暂未开通')
+  await expect(button(page, '本机查电')).toHaveCount(0)
+  for (const width of [1366, 390, 320]) {
+    await page.setViewportSize({ width, height: 840 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    await shot(page, 'pending-' + width)
+  }
+  await school.click()
+  await expect(page.getByRole('dialog')).toContainText('暂未允许')
+  await expect(page.locator('input[type=password],iframe,canvas')).toHaveCount(0)
+  await shot(page, 'pending-dialog')
+  await button(page, '使用邮箱登录').click()
+  await expect(page.getByLabel('邮箱地址')).toBeVisible()
+  expect(submissions).toEqual([])
+})
+
+test('school identity returns to the same dorm, leaving email login and guest quota independent', async ({
+  page,
+}) => {
+  let verified = false
+  let starts = 0
+  let reads = 0
+  await signInPreview(page, () => ({
+    school: verified
+      ? { state: 'verified', expires: Math.floor(Date.now() / 1000) + 300 }
+      : { state: 'available' },
+  }))
+  await page.route('**/api/auth/school', (route) => {
+    starts++
+    expect(route.request().postDataJSON()).toEqual({})
+    verified = true
+    return route.fulfill({ json: { url: site + '/?school=verified' } })
+  })
+  await page.route('**/api/auth/school/forget', (route) => {
+    verified = false
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.route('**/api/query', (route) => {
+    reads++
+    return route.abort()
+  })
+  await page.goto(site)
+  await choose(page)
+  await page.getByRole('button', { name: /北邮统一认证.*前往登录/ }).click()
+  const confirmed = page.getByRole('button', { name: /北邮统一认证.*已验证/ })
+  await expect(confirmed).toBeVisible()
+  await expect(page.getByLabel('宿舍号')).toHaveValue('306')
+  await expect(button(page, '邮箱登录')).toBeVisible()
+  await expect(page.getByText('访客 · 剩余 1 次')).toBeVisible()
+  expect(await page.evaluate(() => sessionStorage.getItem('bp-school-room'))).toBeNull()
+  expect(new URL(page.url()).search).toBe('')
+  await confirmed.click()
+  await button(page, '清除本站认证状态').click()
+  await expect(page.getByRole('button', { name: /前往登录/ })).toBeVisible()
+  expect(starts).toBe(1)
+  expect(reads).toBe(0)
+})
+
+test('a provider that requires personal consent starts directly, preserves the room after cancellation, and resumes on return', async ({
+  page,
+}) => {
+  const room = { campus: '西土城', building: '学五楼', floor: 3, number: '306' }
+  let attempts = 0,
+    results = 0
+  await signInPreview(page, () => ({ authorization: true }))
+  await page.route('**/api/query', (route) => route.fulfill({ json: { state: 'authorization_required' } }))
+  await page.route('**/api/query/authorize', (route) => {
+    attempts++
+    expect(route.request().postDataJSON()).toEqual({ room, monitor: false })
+    return route.fulfill({ json: { url: site + '/?lookup=' + (attempts === 1 ? 'failed' : 'ready') } })
+  })
+  await page.route('**/api/query/result', (route) => {
+    results++
+    return route.fulfill({
+      json: {
+        state: 'ok',
+        source: 'authorized',
+        room,
+        observed: Math.floor(Date.now() / 1000) - 3,
+        remaining: 13.47,
+      },
+    })
+  })
+  await page.goto(site)
+  await choose(page)
+  await button(page, '北邮统一认证并查询').click()
+  await expect(page.getByText(/查电授权未完成/)).toBeVisible()
+  await expect(page.getByLabel('宿舍号')).toHaveValue('306')
+  await expect(page.getByText('访客 · 剩余 1 次')).toBeVisible()
+  expect(attempts).toBe(1)
+  expect(results).toBe(0)
+  await button(page, '北邮统一认证并查询').click()
+  await expect(page.locator('.watts')).toContainText('13.47')
+  expect(attempts).toBe(2)
+  expect(results).toBe(1)
+  expect(new URL(page.url()).search).toBe('')
+  expect(await page.evaluate(() => sessionStorage.getItem('bp-school-room'))).toBeNull()
+})

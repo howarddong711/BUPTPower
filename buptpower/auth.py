@@ -18,17 +18,20 @@ def service(c, state):
     return f"{c.origin}/api/auth/callback?{urlencode({'state': state})}"
 
 
-def begin(db, c, t):
+def begin(db, c, t, binding=""):
     state = token()
     proof = token()
-    db.execute("INSERT INTO flows VALUES(?,?)", (digest(c, "flow", proof + "." + state), t + 300))
+    db.execute(
+        "INSERT INTO flows VALUES(?,?)",
+        (digest(c, "flow", binding + "|" + proof + "." + state), t + 300),
+    )
     return c.cas + "/login?" + urlencode({"service": service(c, state)}), proof
 
 
-def consume(db, c, t, state, proof):
+def consume(db, c, t, state, proof, binding=""):
     row = db.execute(
         "DELETE FROM flows WHERE hash=? AND expires>? RETURNING hash",
-        (digest(c, "flow", proof + "." + state), t),
+        (digest(c, "flow", binding + "|" + proof + "." + state), t),
     ).fetchone()
     return bool(row)
 

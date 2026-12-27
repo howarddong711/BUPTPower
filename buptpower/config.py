@@ -46,6 +46,7 @@ class Settings:
     interval: int = 10800
     stale_after: int = 28800
     cas: str = ""
+    school_login: str = "off"
     login_domains: tuple[str, ...] = DEFAULT_LOGIN_DOMAINS
     smtp_host: str = ""
     smtp_port: int = 465
@@ -96,7 +97,13 @@ class Settings:
         if self.mode not in {"demo", "local", "campus"}:
             raise ValueError("BP_MODE 应为 demo / local / campus")
         _origin(self.origin, secure=self.mode == "campus")
-        if self.mode == "campus":
+        if self.school_login not in {"off", "pending", "enabled"}:
+            raise ValueError("BP_SCHOOL_LOGIN 应为 off / pending / enabled")
+        if self.school_login != "off" and self.mode != "local":
+            raise ValueError("BP_SCHOOL_LOGIN 仅适用于 local 网站")
+        if self.mode == "campus" or self.school_login == "enabled":
+            if not self.secure:
+                raise ValueError("学校统一认证需要 HTTPS 站点")
             _origin(self.cas, allow_path=True)
         if not self.secure and urlsplit(self.origin).hostname not in {
             "127.0.0.1",
@@ -152,6 +159,7 @@ def config() -> Settings:
         ),
         trusted_proxy=get("BP_TRUSTED_PROXY", "").strip(),
         cas=get("BP_CAS_BASE", "").rstrip("/"),
+        school_login=get("BP_SCHOOL_LOGIN", "off").strip().lower(),
         login_domains=login_domains(get("BP_LOGIN_DOMAINS", ",".join(DEFAULT_LOGIN_DOMAINS))),
         smtp_host=get("BP_SMTP_HOST", ""),
         smtp_port=int(get("BP_SMTP_PORT", "465")),
